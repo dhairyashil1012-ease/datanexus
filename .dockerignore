@@ -1,0 +1,15 @@
+**/node_modules
+**/.venv
+**/__pycache__
+**/.git
+**/.pytest_cache
+*.pyc
+*.pyo
+*.pyd
+.env
+secrets/
+nas_data/
+work_data/
+backups/
+logs/
+model_cache/

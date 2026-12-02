@@ -1,0 +1,91 @@
+[project]
+name = "unified-platform-backend"
+version = "0.1.0"
+description = "Unified Vision AI Data & Annotation Platform Backend"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    # -- Web / API --------------------------------------------------------
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "websockets>=13.1",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "python-multipart>=0.0.9",
+    "jinja2>=3.1.4",
+    # -- Database -----------------------------------------------------------
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14.0",
+    "psycopg[binary]>=3.2.3",
+    # -- Task queue / broker -------------------------------------------------
+    "celery[redis]>=5.4.0",
+    "redis>=5.2.0",
+    "flower>=2.0.1",
+    # -- Security & Auth ------------------------------------------------------
+    "cryptography>=43.0.0",
+    "argon2-cffi>=23.1.0",
+    "pyjwt>=2.8.0",
+    # -- Source connectors ---------------------------------------------------
+    "deno>=2.9.5",
+    "kaggle>=2.2.5",
+    "kagglehub>=1.0.3",
+    "opencv-python-headless>=4.8.0",
+    "pillow>=10.0.0",
+    "python-dotenv>=1.2.2",
+    "requests>=2.28.0",
+    "httpx>=0.27.0",
+    "roboflow>=1.1.0",
+    "scenedetect[opencv]>=0.6.3",
+    "yt-dlp>=2024.1.0",
+    # -- Web scraping connector -----------------------------------------------
+    "ddgs>=9.0.0",
+    "img2dataset>=1.45.0",
+    "standard-imghdr>=3.13.0; python_version >= '3.13'",
+    # -- Relevance filtering / dedup -----------------------------------------
+    "ultralytics>=8.3.0",
+    "clip @ git+https://github.com/ultralytics/CLIP.git",
+    "imagehash>=4.3.1",
+    "numpy>=1.26.0",
+    "timm>=1.0.17",
+    "iopath>=0.1.10",
+    "einops>=0.8.0",
+    "pycocotools>=2.0.7",
+    "hydra-core>=1.3.0",
+    "omegaconf>=2.3.0",
+    "ftfy==6.1.1",
+    "setuptools<72",
+    "sam3",
+    "numba>=0.60.0",
+    "python-rapidjson>=1.10",
+    "transformers>=4.45.0",
+    "croniter>=3.0.0",
+    "torch==2.6.0",
+    "torchvision==0.21.0",
+    "smbprotocol>=1.17.0",
+    "paramiko>=5.0.0",
+    "defusedxml>=0.7.1",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu124" }]
+torchvision = [{ index = "pytorch-cu124" }]
+sam3 = { path = "sam3", editable = true }
+
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "httpx>=0.27.0",
+    "respx>=0.21.1",
+    "freezegun>=1.5.1",
+    "ruff>=0.17.5",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

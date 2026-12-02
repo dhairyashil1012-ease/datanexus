@@ -1,0 +1,37 @@
+FROM python:3.13-slim
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    ca-certificates \
+    git \
+    rclone \
+    postgresql-client \
+    ffmpeg \
+    unzip \
+    libgl1 \
+    libglib2.0-0 \
+    libxcb1 \
+    libx11-xcb1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -fsSL https://deno.land/install.sh | DENO_INSTALL=/usr/local sh
+ENV PATH="/usr/local/bin:${PATH}"
+
+RUN pip install --no-cache-dir uv
+
+ENV UV_HTTP_TIMEOUT=300
+
+COPY pyproject.toml uv.lock* ./
+COPY sam3 ./sam3
+RUN uv sync --no-dev || uv pip install --system -e .
+
+COPY app ./app
+COPY alembic.ini ./alembic.ini
+COPY alembic ./alembic
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+CMD ["uv", "run", "--no-sync", "celery", "-A", "app.workers.celery_app", "worker", "--loglevel=info", "--concurrency=1", "-Q", "filtering"]

@@ -1,0 +1,56 @@
+# Environments and secrets
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/
+!secrets/.gitkeep
+*.pem
+*.key
+*.token
+*agent_token.json
+*.app_credentials.json
+
+# Python virtual environments & bytecode
+.venv
+.venv/
+**/.venv
+**/.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+.npm
+
+# Storage and large binaries
+*.png
+*.jpg
+*.jpeg
+uv
+nas_data/
+work_data/
+backups/
+logs/
+scratch/
+*.dump
+*.sql.gz
+*.part
+*.tar.gz
+*.zip
+model_cache/
+
+# Legacy extracted audit directories
+admin-web/
+data_sourcing_automation/
+desktop-app/
+local-app/
+
