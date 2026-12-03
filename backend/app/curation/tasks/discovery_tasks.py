@@ -55,6 +55,65 @@ from app.curation.tasks.orchestration_tasks import check_and_advance_job, on_sou
 logger = logging.getLogger(__name__)
 
 
+def _discover_for_query(connector, query: str, limit: int, **kwargs):
+    """Run connector.discover() per comma-separated label (e.g. 'Car, Horse' -> 'Car' + 'Horse')
+    and interleave results round-robin so multi-label jobs discover balanced candidates."""
+    from app.curation.connectors.base import DiscoveryPage
+
+    if "," not in query or " AND " in query:
+        return connector.discover(query, cursor=None, limit=limit, **kwargs)
+
+    terms = [t.strip() for t in query.split(",") if t.strip()]
+    if len(terms) <= 1:
+        return connector.discover(terms[0] if terms else query, cursor=None, limit=limit, **kwargs)
+
+    per_term = max(1, (limit + len(terms) - 1) // len(terms))
+    term_lists = []
+    errors = []
+    retry_after = None
+    for term in terms:
+        try:
+            page = connector.discover(term, cursor=None, limit=per_term, **kwargs)
+            if page.items:
+                term_lists.append(list(page.items))
+            if page.error_reason:
+                errors.append(f"{term}: {page.error_reason}")
+            if page.retry_after_s and (retry_after is None or page.retry_after_s > retry_after):
+                retry_after = page.retry_after_s
+        except Exception as exc:
+            errors.append(f"{term}: {exc}")
+
+    # Interleave round-robin and deduplicate by external_ref
+    interleaved = []
+    seen_keys = set()
+    max_len = max((len(lst) for lst in term_lists), default=0)
+    for idx in range(max_len):
+        for lst in term_lists:
+            if idx < len(lst):
+                si = lst[idx]
+                ref = getattr(si, "external_ref", None) or {}
+                dedup_key = ref.get("slug") or ref.get("url") or (
+                    f"{ref.get('workspace')}/{ref.get('project')}" if "workspace" in ref else None
+                )
+                if dedup_key is not None:
+                    if dedup_key in seen_keys:
+                        continue
+                    seen_keys.add(dedup_key)
+                interleaved.append(si)
+                if len(interleaved) >= limit:
+                    break
+        if len(interleaved) >= limit:
+            break
+
+    return DiscoveryPage(
+        items=interleaved,
+        next_cursor=None,
+        exhausted=True,
+        error_reason="; ".join(errors) if (not interleaved and errors) else None,
+        retry_after_s=retry_after,
+    )
+
+
 def _should_skip_discovery(task_repo: JobSourceTaskRepository, job_uuid: uuid.UUID, task_uuid: uuid.UUID, source_type: str) -> bool:
     cancellation = CancellationService(get_redis())
     if cancellation.should_stop(str(job_uuid), str(task_uuid)):
@@ -199,8 +258,9 @@ def discover_kaggle(self, job_id: str, job_source_task_id: str):
             credential_service = CredentialService(CredentialRepository(db))
             connector = KaggleConnector()
             with credential_service.scoped_env(SourceType.KAGGLE), heartbeat_during(task_uuid):
-                page = connector.discover(
-                    job.query, cursor=None,
+                page = _discover_for_query(
+                    connector,
+                    job.query,
                     limit=job.config.get("kaggle", {}).get("max_datasets", scale_for_topup(_default_container_limit(job.target_count), job, hard_max=200)),
                 )
             discovery_error_reason = page.error_reason
@@ -298,8 +358,9 @@ def discover_roboflow(self, job_id: str, job_source_task_id: str):
             api_keys = CredentialService(CredentialRepository(db)).resolve_pool(SourceType.ROBOFLOW, "ROBOFLOW_API_KEY")
             connector = RoboflowConnector(api_keys=api_keys)
             with heartbeat_during(task_uuid):
-                page = connector.discover(
-                    job.query, cursor=None,
+                page = _discover_for_query(
+                    connector,
+                    job.query,
                     limit=rf_config.get("max_projects", scale_for_topup(_default_container_limit(job.target_count), job, hard_max=200)),
                 )
             discovery_error_reason = page.error_reason
@@ -400,8 +461,9 @@ def discover_youtube(self, job_id: str, job_source_task_id: str):
             credentials = CredentialService(CredentialRepository(db)).resolve(SourceType.YOUTUBE)
             connector = YouTubeConnector(cc_only=yt_config.get("cc_only", False))
             with heartbeat_during(task_uuid):
-                page = connector.discover(
-                    job.query, cursor=None,
+                page = _discover_for_query(
+                    connector,
+                    job.query,
                     # Unlike single images, one video yields multiple frames up to frames_per_video.
                     # Scaling by container limit keeps the download queue manageable and prevents
                     # IP rate-limiting from YouTube.
@@ -545,7 +607,7 @@ def discover_web(self, job_id: str, job_source_task_id: str):
             job.target_count or web_config.get("max_results", 200), job, hard_max=50_000
         )
         with heartbeat_during(task_uuid):
-            page = connector.discover(job.query, cursor=None, limit=desired)
+            page = _discover_for_query(connector, job.query, limit=desired)
         shards = page.items
 
         if not shards:

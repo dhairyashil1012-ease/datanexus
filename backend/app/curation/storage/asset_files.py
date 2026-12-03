@@ -104,7 +104,7 @@ def _translate(exc: ConnectorError) -> Exception:
     return NasUnreachable(str(exc))
 
 
-def materialize(path: str) -> Path:
+def materialize(path: str, client: NasClient | None = None) -> Path:
     """A local file path holding the asset's bytes. Local paths are returned
     untouched; remote ones are fetched into the bounded cache (and re-used on the
     next call). Raises FileNotFoundError if the file is gone, NasUnreachable if the
@@ -116,8 +116,11 @@ def materialize(path: str) -> Path:
         os.utime(cached)  # recency marker for eviction
         return cached
     try:
-        with _session() as client:
+        if client is not None:
             client.download(remote_rel(path), cached)
+        else:
+            with _session() as sess_client:
+                sess_client.download(remote_rel(path), cached)
     except ConnectorError as exc:
         raise _translate(exc) from exc
     _evict_if_needed()

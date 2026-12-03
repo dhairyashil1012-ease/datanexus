@@ -56,9 +56,9 @@ export function UsersPage() {
     }
   }
 
-  const handleToggle = async (userId: number) => {
+  const handleToggle = async (userId: number, currentActive: boolean) => {
     try {
-      await toggleUserActive(userId)
+      await toggleUserActive(userId, !currentActive)
       loadData()
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to toggle user status')
@@ -133,7 +133,7 @@ export function UsersPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleToggle(u.id)}
+                          onClick={() => handleToggle(u.id, u.is_active)}
                           title={u.is_active ? 'Disable User' : 'Enable User'}
                         >
                           <PowerIcon

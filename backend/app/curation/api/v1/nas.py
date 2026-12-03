@@ -66,7 +66,7 @@ def _to_response(config: NasConfig | None) -> NasConfigResponse:
 
 
 _STATUS_CACHE: dict[str, tuple[float, NasStatusResponse]] = {}
-_STATUS_CACHE_TTL_S = 10.0
+_STATUS_CACHE_TTL_S = 600.0
 _STATUS_LOCK = threading.Lock()
 _LAST_KNOWN_CONNECTED: bool | None = None
 

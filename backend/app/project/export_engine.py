@@ -42,6 +42,11 @@ from app.curation.db.models.asset import Asset
 from app.curation.db.models.job import Job
 from app.curation.services.nas_config_service import get_active_storage_params
 from app.project.models import Project
+from app.utils.xanylabeling_validator import (
+    inspect_image_file,
+    normalize_xanylabeling_payload,
+    validate_batch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,8 +94,18 @@ class ExportEngine:
             raise ValueError(f"No images found for project {project_id} to export")
 
         staging_dir = Path(tempfile.mkdtemp(prefix=f"export_{project.name}_"))
+        validation_report: Optional[Dict[str, Any]] = None
         try:
-            if task_type in ("OBJECT_DETECTION", "DETECTION"):
+            if fmt in ("XANYLABELING", "XANYLABELING_VERIFICATION", "VERIFICATION"):
+                validation_report = cls._export_xanylabeling_verification(
+                    collected_items,
+                    class_registry,
+                    staging_dir,
+                    batch_id="batch_001",
+                    task_type=task_type,
+                )
+
+            elif task_type in ("OBJECT_DETECTION", "DETECTION"):
                 if fmt in ("VOC", "PASCAL_VOC"):
                     cls._export_voc(collected_items, class_registry, staging_dir)
                 elif fmt in ("COCO", "COCO_DETECTION"):
@@ -148,7 +163,7 @@ class ExportEngine:
             except Exception as e:
                 logger.warning(f"Could not copy export zip to NAS storage: {e}")
 
-            return {
+            result: Dict[str, Any] = {
                 "zip_path": str(output_zip_path),
                 "filename": output_zip_path.name,
                 "size_bytes": size_bytes,
@@ -157,6 +172,10 @@ class ExportEngine:
                 "export_format": fmt,
                 "task_type": task_type,
             }
+            if validation_report is not None:
+                result["validation_status"] = validation_report.get("status")
+                result["validation_report"] = validation_report
+            return result
 
         finally:
             shutil.rmtree(staging_dir, ignore_errors=True)
@@ -181,23 +200,77 @@ class ExportEngine:
                 )
                 sub_json = json.loads(sub.raw_content) if (sub and sub.raw_content) else None
 
-                # Resolve image content from NAS or local
+                # Fall back to AnnotationReview (auto-annotated / reviewed) if no human submission yet
+                if sub_json is None:
+                    from app.project.models import AnnotationReview
+                    try:
+                        stem_uuid = uuid.UUID(Path(f.basename).stem)
+                        rev = (
+                            db.query(AnnotationReview)
+                            .filter(
+                                AnnotationReview.project_id == project.id,
+                                AnnotationReview.asset_id == stem_uuid,
+                            )
+                            .order_by(AnnotationReview.revision_number.desc(), AnnotationReview.created_at.desc())
+                            .first()
+                        )
+                        if rev and rev.annotation_data:
+                            sub_json = rev.annotation_data
+                    except (ValueError, TypeError):
+                        pass
+
+                # Fall back to local JSON sidecar if still None
+                if sub_json is None:
+                    local_sidecar_candidates = []
+                    if ds.remote_path:
+                        local_sidecar_candidates.append(
+                            Path(ds.remote_path) / "images" / f"{Path(f.basename).stem}.json"
+                        )
+                    local_sidecar_candidates.append(
+                        Path("/data/datasets") / ds.name / "images" / f"{Path(f.basename).stem}.json"
+                    )
+                    for sidecar_path in local_sidecar_candidates:
+                        if sidecar_path.exists():
+                            try:
+                                sub_json = json.loads(sidecar_path.read_text(encoding="utf-8"))
+                                break
+                            except Exception:
+                                pass
+
+                # Resolve image content from local dataset directory or NAS
                 img_bytes = None
                 img_path = None
-                try:
-                    if params:
-                        with open_client(params) as client:
-                            # Try direct dataset path
-                            remote_file = f"{ds.remote_path.strip('/')}/{f.normalized_path.strip('/')}"
-                            if not client.exists(remote_file):
-                                remote_file = f"{ds.remote_path.strip('/')}/images/{f.basename}"
-                            if client.exists(remote_file):
-                                local_tmp = Path(tempfile.gettempdir()) / f"exp_img_{f.id}_{f.basename}"
-                                client.download_file(remote_file, local_tmp)
-                                img_bytes = local_tmp.read_bytes()
-                                img_path = local_tmp
-                except Exception as e:
-                    logger.debug(f"Could not download file {f.basename} via NAS client: {e}")
+                local_img_candidates = []
+                if ds.remote_path:
+                    local_img_candidates.extend([
+                        Path(ds.remote_path) / f.normalized_path,
+                        Path(ds.remote_path) / "images" / f.basename,
+                    ])
+                local_img_candidates.extend([
+                    Path("/data/datasets") / ds.name / f.normalized_path,
+                    Path("/data/datasets") / ds.name / "images" / f.basename,
+                ])
+                for cand_path in local_img_candidates:
+                    if cand_path.is_file():
+                        img_path = cand_path
+                        img_bytes = cand_path.read_bytes()
+                        break
+
+                if img_bytes is None:
+                    try:
+                        if params and ds.remote_path:
+                            with open_client(params) as client:
+                                # Try direct dataset path
+                                remote_file = f"{ds.remote_path.strip('/')}/{f.normalized_path.strip('/')}"
+                                if not client.exists(remote_file):
+                                    remote_file = f"{ds.remote_path.strip('/')}/images/{f.basename}"
+                                if client.exists(remote_file):
+                                    local_tmp = Path(tempfile.gettempdir()) / f"exp_img_{f.id}_{f.basename}"
+                                    client.download_file(remote_file, local_tmp)
+                                    img_bytes = local_tmp.read_bytes()
+                                    img_path = local_tmp
+                    except Exception as e:
+                        logger.debug(f"Could not download file {f.basename} via NAS client: {e}")
 
                 # Mask bytes resolution
                 mask_bytes = None
@@ -234,20 +307,46 @@ class ExportEngine:
                 assets = db.query(Asset).filter(Asset.job_id == j.id).all()
                 for a in assets:
                     img_bytes = None
-                    if a.nas_path and os.path.exists(a.nas_path):
-                        img_bytes = Path(a.nas_path).read_bytes()
-                    ann_json = None
-                    if a.annotation_nas_path and os.path.exists(a.annotation_nas_path):
+                    img_path = Path(a.nas_path) if a.nas_path and os.path.exists(a.nas_path) else None
+                    if img_path is not None:
+                        img_bytes = img_path.read_bytes()
+                    elif params and a.nas_path and str(a.nas_path).startswith("nas://"):
                         try:
-                            ann_json = json.loads(Path(a.annotation_nas_path).read_text())
+                            remote_p = str(a.nas_path)[6:]
+                            with open_client(params) as client:
+                                local_tmp = Path(tempfile.gettempdir()) / f"exp_asset_{a.id}_{Path(remote_p).name}"
+                                client.download_file(remote_p, local_tmp)
+                                img_path = local_tmp
+                                img_bytes = local_tmp.read_bytes()
                         except Exception:
                             pass
+
+                    ann_json = None
+                    if a.annotation_nas_path:
+                        ann_str = str(a.annotation_nas_path)
+                        if os.path.exists(ann_str) and ann_str.lower().endswith(".json"):
+                            try:
+                                ann_json = json.loads(Path(ann_str).read_text(encoding="utf-8"))
+                            except Exception:
+                                pass
+                        elif params and ann_str.startswith("nas://"):
+                            remote_json_p = ann_str[6:].rsplit(".", 1)[0] + ".json"
+                            try:
+                                with open_client(params) as client:
+                                    if client.exists(remote_json_p):
+                                        tmp_j = Path(tempfile.gettempdir()) / f"exp_ann_{a.id}.json"
+                                        client.download_file(remote_json_p, tmp_j)
+                                        ann_json = json.loads(tmp_j.read_text(encoding="utf-8"))
+                            except Exception:
+                                pass
+
+                    orig_filename = Path(str(a.nas_path)).name if a.nas_path else f"{a.id}.jpg"
                     items.append({
                         "id": str(a.id),
-                        "filename": f"{a.id}.jpg",
-                        "stem": str(a.id),
+                        "filename": orig_filename,
+                        "stem": Path(orig_filename).stem,
                         "image_bytes": img_bytes,
-                        "image_path": Path(a.nas_path) if a.nas_path else None,
+                        "image_path": img_path,
                         "annotation_json": ann_json,
                         "mask_bytes": None,
                     })
@@ -272,9 +371,14 @@ class ExportEngine:
             ann = it.get("annotation_json") or {}
             w = ann.get("imageWidth") or 640
             h = ann.get("imageHeight") or 480
+            label_map = {c.strip().lower(): idx for idx, c in enumerate(classes)}
             for s in ann.get("shapes", []):
-                lbl = s.get("label", classes[0])
-                cls_idx = classes.index(lbl) if lbl in classes else 0
+                lbl = str(s.get("label") or "").strip()
+                if lbl.lower() not in label_map:
+                    if lbl:
+                        logger.warning(f"Skipping unknown label '{lbl}' in {it['filename']} (not in {classes})")
+                    continue
+                cls_idx = label_map[lbl.lower()]
                 pts = s.get("points", [])
                 if len(pts) >= 2:
                     xs = [p[0] for p in pts]
@@ -476,9 +580,14 @@ class ExportEngine:
             ann = it.get("annotation_json") or {}
             w = ann.get("imageWidth") or 640
             h = ann.get("imageHeight") or 480
+            label_map = {c.strip().lower(): idx for idx, c in enumerate(classes)}
             for s in ann.get("shapes", []):
-                lbl = s.get("label", classes[0])
-                cls_idx = classes.index(lbl) if lbl in classes else 0
+                lbl = str(s.get("label") or "").strip()
+                if lbl.lower() not in label_map:
+                    if lbl:
+                        logger.warning(f"Skipping unknown label '{lbl}' in {it['filename']} (not in {classes})")
+                    continue
+                cls_idx = label_map[lbl.lower()]
                 pts = s.get("points", [])
                 if len(pts) >= 3:
                     coords = [f"{pt[0] / w:.6f} {pt[1] / h:.6f}" for pt in pts]
@@ -549,33 +658,55 @@ class ExportEngine:
         for c in classes:
             (staging / c).mkdir(parents=True, exist_ok=True)
 
-        csv_rows = [["filename", "class_name", "class_id"]]
+        csv_rows = [["filename", "class_name", "class_id", "class_names", "class_ids"]]
         jsonl_lines = []
+        label_map = {c.strip().lower(): c for c in classes}
 
         for it in items:
             ann = it.get("annotation_json") or {}
-            # Determine class
-            assigned_class = classes[0]
+            matched_labels: List[str] = []
             flags = ann.get("flags", {})
             for c in classes:
-                if flags.get(c) is True:
-                    assigned_class = c
-                    break
-            if assigned_class == classes[0]:
-                for s in ann.get("shapes", []):
-                    if s.get("label") in classes:
-                        assigned_class = s.get("label")
-                        break
+                if flags.get(c) is True and c not in matched_labels:
+                    matched_labels.append(c)
+            for flag_key in ("class", "category", "label"):
+                val = flags.get(flag_key)
+                if isinstance(val, str) and val.strip().lower() in label_map:
+                    canon = label_map[val.strip().lower()]
+                    if canon not in matched_labels:
+                        matched_labels.append(canon)
+            for s in ann.get("shapes", []):
+                lbl = str(s.get("label") or "").strip().lower()
+                if lbl in label_map and label_map[lbl] not in matched_labels:
+                    matched_labels.append(label_map[lbl])
 
-            dest_img = staging / assigned_class / it["filename"]
-            if it.get("image_bytes"):
-                dest_img.write_bytes(it["image_bytes"])
-            elif it.get("image_path") and Path(it["image_path"]).exists():
-                shutil.copy2(it["image_path"], dest_img)
+            if not matched_labels:
+                matched_labels = [classes[0]]
 
-            cls_id = classes.index(assigned_class)
-            csv_rows.append([it["filename"], assigned_class, str(cls_id)])
-            jsonl_lines.append(json.dumps({"filename": it["filename"], "label": assigned_class, "class_id": cls_id}))
+            for assigned_class in matched_labels:
+                dest_img = staging / assigned_class / it["filename"]
+                if it.get("image_bytes"):
+                    dest_img.write_bytes(it["image_bytes"])
+                elif it.get("image_path") and Path(it["image_path"]).exists():
+                    shutil.copy2(it["image_path"], dest_img)
+
+            primary_class = matched_labels[0]
+            primary_id = classes.index(primary_class)
+            matched_ids = [classes.index(c) for c in matched_labels]
+            csv_rows.append([
+                it["filename"],
+                primary_class,
+                str(primary_id),
+                ",".join(matched_labels),
+                ",".join(str(i) for i in matched_ids),
+            ])
+            jsonl_lines.append(json.dumps({
+                "filename": it["filename"],
+                "label": primary_class,
+                "class_id": primary_id,
+                "labels": matched_labels,
+                "class_ids": matched_ids,
+            }))
 
         with open(staging / "manifest.csv", "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
@@ -704,3 +835,118 @@ class ExportEngine:
             "categories": categories,
         }
         (ann_dir / "person_keypoints.json").write_text(json.dumps(coco_data, indent=2))
+
+    @classmethod
+    def _export_xanylabeling_verification(
+        cls,
+        items: List[Dict[str, Any]],
+        classes: List[str],
+        staging: Path,
+        batch_id: str = "batch_001",
+        task_type: str = "OBJECT_DETECTION",
+    ) -> Dict[str, Any]:
+        """Package verified, portable co-located image + X-AnyLabeling JSON pairs.
+
+        Layout::
+
+            xanylabeling_export/
+              batch_001/
+                image_001.jpg
+                image_001.json
+                classes.txt
+                validation_report.json
+        """
+        batch_dir = staging / "xanylabeling_export" / batch_id
+        batch_dir.mkdir(parents=True, exist_ok=True)
+
+        used_stems: set[str] = set()
+        discovered_labels: set[str] = set(str(c) for c in classes if c)
+        pre_errors: List[Dict[str, Any]] = []
+
+        for it in items:
+            raw_filename = Path(str(it.get("filename") or f"{it.get('id', 'img')}.jpg")).name
+            orig_stem = Path(raw_filename).stem
+            orig_ext = Path(raw_filename).suffix or ".jpg"
+
+            dest_stem = orig_stem
+            if dest_stem in used_stems:
+                suffix_idx = 1
+                while f"{orig_stem}_{suffix_idx}" in used_stems:
+                    suffix_idx += 1
+                dest_stem = f"{orig_stem}_{suffix_idx}"
+            used_stems.add(dest_stem)
+
+            dest_img_name = f"{dest_stem}{orig_ext}"
+            dest_json_name = f"{dest_stem}.json"
+            dest_img_path = batch_dir / dest_img_name
+
+            if it.get("image_bytes"):
+                dest_img_path.write_bytes(it["image_bytes"])
+            elif it.get("image_path") and Path(it["image_path"]).exists():
+                shutil.copy2(it["image_path"], dest_img_path)
+            else:
+                pre_errors.append({
+                    "image": dest_img_name,
+                    "json": dest_json_name,
+                    "error": "Referenced image does not exist",
+                })
+                continue
+
+            actual_w, actual_h, img_err = inspect_image_file(dest_img_path)
+            if img_err or actual_w is None or actual_h is None:
+                dest_img_path.unlink(missing_ok=True)
+                pre_errors.append({
+                    "image": dest_img_name,
+                    "json": dest_json_name,
+                    "error": img_err or "Corrupt or unreadable image",
+                })
+                continue
+
+            raw_ann = it.get("annotation_json")
+            ann_dict = dict(raw_ann) if isinstance(raw_ann, dict) else {}
+            if not isinstance(ann_dict.get("flags"), dict):
+                ann_dict["flags"] = {}
+            ann_dict["flags"].setdefault("task_type", task_type)
+
+            normalized = normalize_xanylabeling_payload(
+                ann_dict,
+                relative_image_path=dest_img_name,
+                width=actual_w,
+                height=actual_h,
+            )
+            for sh in normalized.get("shapes", []):
+                lbl = sh.get("label")
+                if isinstance(lbl, str) and lbl.strip():
+                    discovered_labels.add(lbl.strip())
+
+            (batch_dir / dest_json_name).write_text(
+                json.dumps(normalized, indent=2, allow_nan=False),
+                encoding="utf-8",
+            )
+
+        if discovered_labels:
+            (batch_dir / "classes.txt").write_text(
+                "\n".join(sorted(discovered_labels)) + "\n",
+                encoding="utf-8",
+            )
+
+        report = validate_batch(
+            batch_dir,
+            batch_id=batch_id,
+            allowed_labels=None,
+            require_non_empty=True,
+        )
+        if pre_errors:
+            report["errors"].extend(pre_errors)
+            report["invalid_pairs"] += len(pre_errors)
+            report["total_images"] = max(
+                report["total_images"],
+                report["valid_pairs"] + report["invalid_pairs"],
+            )
+            report["status"] = "PARTIALLY_VALID" if report["valid_pairs"] > 0 else "INVALID"
+
+        (batch_dir / "validation_report.json").write_text(
+            json.dumps(report, indent=2),
+            encoding="utf-8",
+        )
+        return report

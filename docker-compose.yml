@@ -66,6 +66,7 @@ services:
       KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
       ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
@@ -109,6 +110,7 @@ services:
       KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
       ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
@@ -125,6 +127,7 @@ services:
       - unified_net
 
   worker-gpu:
+    profiles: ["gpu"]
     image: unified_platform-api
     container_name: unified_worker_gpu
     restart: unless-stopped
@@ -150,6 +153,7 @@ services:
       KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
       ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
@@ -206,6 +210,7 @@ services:
       KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
       ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
       YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
@@ -243,9 +248,9 @@ services:
     container_name: unified_gateway
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "8080:8080"
-      - "8081:8081"
+      - "8082:80"
+      - "8083:8080"
+      - "8084:8081"
     volumes:
       - ./frontend/dist:/usr/share/nginx/html:ro
     depends_on:

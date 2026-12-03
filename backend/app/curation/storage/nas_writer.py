@@ -1034,12 +1034,14 @@ class NasBatchWriter:
                     job_folder,
                 )
 
-            # Annotation handling
+            # Annotation handling (skip raw .xml files so only standardized .txt/.json annotations go to NAS)
             local_ann_path = (
                 Path(item.get("annotation_path") or asset.annotation_nas_path)
                 if (item.get("annotation_path") or asset.annotation_nas_path)
                 else None
             )
+            if local_ann_path and local_ann_path.suffix.lower() == ".xml":
+                local_ann_path = None
             final_ann_rel = (
                 (
                     _remote_rel_for_window(

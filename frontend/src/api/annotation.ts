@@ -235,9 +235,16 @@ export async function createUser(payload: {
   })
 }
 
-export async function toggleUserActive(userId: number): Promise<UserRecord> {
-  return apiFetch<UserRecord>(`/api/v1/users/${userId}/toggle-active`, {
-    method: 'PUT',
+export async function toggleUserActive(userId: number, isActive: boolean): Promise<UserRecord> {
+  return apiFetch<UserRecord>(`/api/v1/users/${userId}`, {
+    method: 'PATCH',
+    body: { is_active: isActive },
+  })
+}
+
+export async function deleteUser(userId: number): Promise<void> {
+  await apiFetch(`/api/v1/users/${userId}`, {
+    method: 'DELETE',
   })
 }
 

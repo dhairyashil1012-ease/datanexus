@@ -256,6 +256,7 @@ class JobSourceTaskResponse(BaseModel):
 
 class JobResponse(BaseModel):
     id: uuid.UUID
+    project_id: uuid.UUID | None = None
     name: str | None
     query: str
     sources: list[str]

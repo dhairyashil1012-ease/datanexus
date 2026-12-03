@@ -23,7 +23,7 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from app.curation.connectors.archive_handler import is_archive, safe_extract_archive
+from app.curation.connectors.archive_handler import LazyZipExtractor, is_archive, safe_extract_archive
 from app.curation.connectors.base import (
     DiscoveryPage,
     OnProgressFn,
@@ -107,7 +107,23 @@ class KaggleConnector:
             return DiscoveryPage(items=[], next_cursor=None, exhausted=True)
 
         raw = self._search_with_singular_fallback(kaggle_pkg, query)
-        raw = sorted(raw, key=lambda ds: not self._is_image_related(ds))
+        max_bytes = getattr(get_settings(), "kaggle_max_dataset_bytes", 5 * 1024 * 1024 * 1024)
+        filtered_raw = []
+        skipped_oversized = 0
+        for ds in raw:
+            total_bytes = getattr(ds, "totalBytes", None)
+            if total_bytes and max_bytes and int(total_bytes) > max_bytes:
+                skipped_oversized += 1
+                continue
+            filtered_raw.append(ds)
+        if skipped_oversized:
+            logger.info(
+                f"Kaggle discovery skipped {skipped_oversized} oversized dataset(s) (> {max_bytes / (1024**3):.1f} GB)"
+            )
+        raw = sorted(
+            filtered_raw,
+            key=lambda ds: (not self._is_image_related(ds), int(getattr(ds, "totalBytes", 0) or 0)),
+        )
 
         items = []
         for ds in raw[:limit]:
@@ -169,9 +185,8 @@ class KaggleConnector:
         on_progress: OnProgressFn,
         admit_candidate=None,
     ) -> Iterator[RawAssetDraft]:
-        import kagglehub
-
-        shared_kaggle_cache = get_settings().work_root / "_shared_cache" / "kaggle"
+        settings = get_settings()
+        shared_kaggle_cache = settings.work_root / "_shared_cache" / "kaggle"
         shared_kaggle_cache.mkdir(parents=True, exist_ok=True)
         os.environ["KAGGLEHUB_CACHE"] = str(shared_kaggle_cache)
         os.environ["KAGGLEHUB_CACHE_DIR"] = str(shared_kaggle_cache)
@@ -180,29 +195,166 @@ class KaggleConnector:
         license_name = item.license_hint or "Unknown"
         logger.info(f"Downloading Kaggle dataset: {slug}")
 
-        # kagglehub.dataset_download() below is one uninterruptible blocking
-        # call with no should_stop() hook of its own — once it starts, a
-        # pause can't take effect until it returns. Checking here at least
-        # makes pause instant for any dataset in the chord whose download
-        # hasn't started yet, rather than waiting for it to run to
-        # completion first.
         if should_stop():
             raise JobStopped(f"should_stop() signalled before Kaggle download started for {slug}")
 
-        try:
-            cached_path = Path(kagglehub.dataset_download(slug))
-        except Exception as e:
-            raise self._classify_error(e, slug)
-
         dataset_url = f"https://www.kaggle.com/datasets/{slug}"
-
-        self._recursive_unzip(cached_path)
+        cached_path = self._download_dataset_archive(slug, shared_kaggle_cache)
 
         walk_index = checkpoint.get("walk_index", 0) if checkpoint else 0
+        batch_size = getattr(settings, "kaggle_lazy_batch_size", 50)
+
+        # Prefer lazy batch-by-batch ZIP streaming when .zip archives are present
+        zip_files = sorted(
+            f for f in cached_path.rglob("*")
+            if f.is_file() and f.suffix.lower() == ".zip"
+        )
+        if zip_files:
+            yield from self._stream_zips_lazily(
+                zip_files=zip_files,
+                scratch_root=workdir / f"lazy_zip_{slug.replace('/', '_')}",
+                slug=slug,
+                dataset_url=dataset_url,
+                license_name=license_name,
+                start_index=walk_index,
+                batch_size=batch_size,
+                should_stop=should_stop,
+                on_progress=on_progress,
+                admit_candidate=admit_candidate,
+            )
+            return
+
+        # Fallback for already-extracted directories or non-zip archives
+        self._recursive_unzip(cached_path)
         yield from self._walk_and_yield(
             cached_path, slug, dataset_url, license_name, walk_index, should_stop, on_progress,
             admit_candidate=admit_candidate,
         )
+
+    def _download_dataset_archive(self, slug: str, shared_kaggle_cache: Path) -> Path:
+        """Download dataset keeping .zip intact when possible (`unzip=False`),
+        falling back to `kagglehub.dataset_download()`."""
+        zip_cache_dir = shared_kaggle_cache / "archives" / slug.replace("/", "__")
+        existing_zips = list(zip_cache_dir.glob("*.zip")) if zip_cache_dir.exists() else []
+        if existing_zips:
+            return zip_cache_dir
+
+        try:
+            import kaggle as kaggle_pkg
+
+            k_key = os.environ.get("KAGGLE_KEY")
+            k_tok = os.environ.get("KAGGLE_API_TOKEN")
+            if k_key and not k_tok:
+                os.environ["KAGGLE_API_TOKEN"] = k_key
+            elif k_tok and not k_key:
+                os.environ["KAGGLE_KEY"] = k_tok
+
+            kaggle_pkg.api.authenticate()
+            zip_cache_dir.mkdir(parents=True, exist_ok=True)
+            kaggle_pkg.api.dataset_download_files(slug, path=str(zip_cache_dir), unzip=False, quiet=True)
+            if any(zip_cache_dir.rglob("*.zip")):
+                return zip_cache_dir
+        except (Exception, SystemExit) as e:
+            logger.debug(f"Kaggle API unzip=False unavailable for {slug}, falling back to kagglehub: {e}")
+
+        import kagglehub
+
+        try:
+            return Path(kagglehub.dataset_download(slug))
+        except Exception as e:
+            raise self._classify_error(e, slug)
+
+    def _stream_zips_lazily(
+        self,
+        zip_files: list[Path],
+        scratch_root: Path,
+        slug: str,
+        dataset_url: str,
+        license_name: str,
+        start_index: int,
+        batch_size: int,
+        should_stop: ShouldStopFn,
+        on_progress: OnProgressFn,
+        admit_candidate=None,
+    ) -> Iterator[RawAssetDraft]:
+        """Producer-consumer lazy extraction across one or more .zip archives."""
+        from PIL import Image
+
+        global_idx = 0
+        for zpath in zip_files:
+            extractor = LazyZipExtractor(zpath, scratch_root / zpath.stem, interleave_folders=True)
+            total_in_zip = extractor.total_images
+
+            # Skip entire zip if start_index is past it
+            if start_index >= global_idx + total_in_zip:
+                global_idx += total_in_zip
+                continue
+
+            local_start = max(0, start_index - global_idx)
+            for local_idx, src_img, ann_path, rel_posix in extractor.iter_images(
+                start_index=local_start,
+                batch_size=batch_size,
+            ):
+                cur_idx = global_idx + local_idx
+                if should_stop():
+                    on_progress({"checkpoint": {"walk_index": cur_idx}})
+                    raise JobStopped("should_stop() signalled during lazy Kaggle ZIP stream")
+
+                try:
+                    with Image.open(src_img) as img:
+                        img.verify()
+                    with Image.open(src_img) as img:
+                        w, h = img.size
+                    if w < self.min_w or h < self.min_h:
+                        continue
+                except Exception as e:
+                    logger.debug(f"Skipping corrupt or unreadable image {src_img}: {e}")
+                    continue
+
+                source_item_id = make_source_item_id(slug, rel_posix)
+                admission = None
+                if admit_candidate is not None:
+                    admission = admit_candidate(source_item_id)
+                    raw_status = getattr(admission, "status", "")
+                    status = str(getattr(raw_status, "value", raw_status)).upper()
+                    if status == "DUPLICATE":
+                        on_progress({"checkpoint": {"walk_index": cur_idx + 1}})
+                        continue
+                    if status == "WINDOW_FULL":
+                        on_progress({"checkpoint": {"walk_index": cur_idx}})
+                        raise CandidateWindowFull(
+                            getattr(admission, "window_id", None),
+                            getattr(admission, "window_index", None),
+                            cur_idx,
+                        )
+                    if status == "INACTIVE":
+                        raise JobStopped(f"Candidate admission closed for {source_item_id}")
+                    if status != "ADMITTED":
+                        continue
+
+                metadata = {"original_path": rel_posix}
+                if admission is not None:
+                    metadata["candidate_reservation_id"] = str(admission.reservation_id)
+                    metadata["candidate_window_id"] = str(admission.window_id)
+                    metadata["candidate_window_index"] = int(admission.window_index)
+
+                draft = RawAssetDraft(
+                    source_item_id=source_item_id,
+                    source_url=dataset_url,
+                    dataset_identifier=slug,
+                    license=license_name,
+                    local_tmp_path=src_img,
+                    original_name=src_img.name,
+                    annotation_tmp_path=ann_path,
+                    annotation_format=self._guess_annotation_format(ann_path),
+                    width=w,
+                    height=h,
+                    metadata=metadata,
+                )
+                on_progress({"checkpoint": {"walk_index": cur_idx + 1}, "downloaded": 1})
+                yield draft
+
+            global_idx += total_in_zip
 
     # -- Ported verbatim from kaggle_downloader.py --------------------------------
 

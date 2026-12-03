@@ -55,17 +55,18 @@ class VlmVerdict(str, Enum):
 
 
 def _select_device() -> str:
-    """Selects CUDA if available and sufficient free VRAM (>= 3.5GB), otherwise CPU."""
+    """Selects CUDA if available and sufficient free VRAM (>= 2.5GB), otherwise CPU."""
     try:
+        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         import torch
 
         if not torch.cuda.is_available():
             return "cpu"
         free_bytes, _ = torch.cuda.mem_get_info()
         free_gb = free_bytes / (1024 ** 3)
-        if free_gb < 3.5:
+        if free_gb < 2.5:
             logger.warning(
-                f"[SAM 3.1] Available CUDA memory ({free_gb:.2f} GB) is below required 3.5 GB. Using CPU to prevent OOM."
+                f"[SAM 3.1] Available CUDA memory ({free_gb:.2f} GB) is below required 2.5 GB. Using CPU to prevent OOM."
             )
             return "cpu"
         return "cuda"
@@ -111,6 +112,7 @@ def find_sam3_checkpoint() -> str | None:
 @lru_cache(maxsize=1)
 def _load_sam3():
     """Loads Meta SAM 3.1 model once per process."""
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
     from sam3.model_builder import build_sam3_image_model
     from sam3.model.sam3_image_processor import Sam3Processor
@@ -119,24 +121,35 @@ def _load_sam3():
     ckpt_path = find_sam3_checkpoint()
     logger.info(f"[SAM 3.1] Initializing model on device '{device}', checkpoint: {ckpt_path}")
 
-    try:
-        model = build_sam3_image_model(
+    def _build_and_move(target_device: str):
+        # Build on CPU first so we can cast backbone weights to bfloat16 before
+        # allocating CUDA memory, halving weight VRAM (~3.4 GiB -> ~1.86 GiB)
+        # while preserving complex64 RoPE buffers and FP32 decoder/head stability.
+        m = build_sam3_image_model(
             checkpoint_path=ckpt_path,
             load_from_HF=(ckpt_path is None),
-            device=device,
+            device="cpu",
             eval_mode=True,
         )
+        if target_device == "cuda" and torch.cuda.is_bf16_supported():
+            backbone = getattr(m, "backbone", None)
+            if backbone is not None:
+                for p in backbone.parameters():
+                    if p.is_floating_point():
+                        p.data = p.data.to(torch.bfloat16)
+                for b in backbone.buffers():
+                    if b.is_floating_point():
+                        b.data = b.data.to(torch.bfloat16)
+        return m.to(target_device)
+
+    try:
+        model = _build_and_move(device)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as e:
         if device == "cuda":
             logger.warning(f"[SAM 3.1] CUDA error during model load: {e}. Falling back to CPU...")
             torch.cuda.empty_cache()
             device = "cpu"
-            model = build_sam3_image_model(
-                checkpoint_path=ckpt_path,
-                load_from_HF=(ckpt_path is None),
-                device="cpu",
-                eval_mode=True,
-            )
+            model = _build_and_move("cpu")
         else:
             raise
 
@@ -232,13 +245,27 @@ class Sam3Verifier:
 
         return img
 
-    def infer_concept(self, image_or_state: Any, concept: str) -> dict[str, Any]:
+    def infer_concept(
+        self,
+        image_or_state: Any,
+        concept: str,
+        *,
+        need_masks: bool = True,
+        need_boxes: bool = True,
+        min_score: float = 0.0,
+    ) -> dict[str, Any]:
         """Runs SAM 3 inference for a single concept prompt.
+
+        When ``need_masks=False`` (e.g. relevance filtering or box-only detection),
+        full-resolution mask upsampling is skipped, avoiding ~1.3-3 GiB of
+        transient GPU memory per image. When ``min_score > 0.0``, detections
+        below ``min_score`` are filtered out before box scaling and mask
+        interpolation.
 
         Returns dict containing:
           - scores: 1D numpy array of float confidence scores
-          - boxes: bounding boxes in [x0, y0, x1, y1] format
-          - masks: boolean segmentation masks
+          - boxes: bounding boxes in [x0, y0, x1, y1] format (or None)
+          - masks: boolean segmentation masks (or None)
           - max_score: float maximum score or 0.0
         """
         import torch
@@ -252,11 +279,75 @@ class Sam3Verifier:
                 state = self._processor.set_image(pil_img)
 
             clean_prompt = clean_concept_prompt(concept)
-            output = self._processor.set_text_prompt(prompt=clean_prompt, state=state)
+            model = getattr(self, "_model", None) or getattr(self._processor, "model", None)
 
-            scores_t = output.get("scores")
-            boxes_t = output.get("boxes")
-            masks_t = output.get("masks")
+            # Fast memory-efficient path: avoid interpolating all 200 masks to full
+            # image resolution when masks are not needed or when min_score filters them.
+            if model is not None and hasattr(self._processor, "_autocast_ctx"):
+                with self._processor._autocast_ctx():
+                    text_outputs = model.backbone.forward_text(
+                        [clean_prompt], device=self._processor.device
+                    )
+                    state["backbone_out"].update(text_outputs)
+                    if "geometric_prompt" not in state:
+                        state["geometric_prompt"] = model._get_dummy_prompt()
+
+                    outputs = model.forward_grounding(
+                        backbone_out=state["backbone_out"],
+                        find_input=self._processor.find_stage,
+                        geometric_prompt=state["geometric_prompt"],
+                        find_target=None,
+                    )
+
+                    out_logits = outputs["pred_logits"]
+                    out_probs = out_logits.sigmoid()
+                    presence_score = outputs["presence_logit_dec"].sigmoid().unsqueeze(1)
+                    out_probs = (out_probs * presence_score).squeeze(-1)
+
+                    if min_score > 0.0:
+                        keep = out_probs >= min_score
+                        scores_t = out_probs[keep]
+                    else:
+                        keep = None
+                        scores_t = out_probs.reshape(-1)
+
+                    boxes_t = None
+                    if need_boxes and "pred_boxes" in outputs:
+                        from sam3.model import box_ops
+
+                        out_bbox = outputs["pred_boxes"][keep] if keep is not None else outputs["pred_boxes"].reshape(-1, 4)
+                        boxes = box_ops.box_cxcywh_to_xyxy(out_bbox)
+                        img_h = state["original_height"]
+                        img_w = state["original_width"]
+                        scale_fct = torch.tensor(
+                            [img_w, img_h, img_w, img_h],
+                            device=boxes.device,
+                            dtype=boxes.dtype,
+                        )
+                        boxes_t = boxes * scale_fct[None, :]
+
+                    masks_t = None
+                    if need_masks and "pred_masks" in outputs:
+                        from torch.nn.functional import interpolate
+
+                        out_masks = outputs["pred_masks"][keep] if keep is not None else outputs["pred_masks"].reshape(-1, *outputs["pred_masks"].shape[-2:])
+                        if out_masks.numel() > 0:
+                            img_h = state["original_height"]
+                            img_w = state["original_width"]
+                            out_masks = interpolate(
+                                out_masks.unsqueeze(1),
+                                (img_h, img_w),
+                                mode="bilinear",
+                                align_corners=False,
+                            ).sigmoid()
+                            masks_t = out_masks > 0.5
+                        else:
+                            masks_t = out_masks.bool()
+            else:
+                output = self._processor.set_text_prompt(prompt=clean_prompt, state=state)
+                scores_t = output.get("scores")
+                boxes_t = output.get("boxes") if need_boxes else None
+                masks_t = output.get("masks") if need_masks else None
 
             if scores_t is not None and len(scores_t) > 0:
                 scores_np = scores_t.detach().float().cpu().numpy()
@@ -329,13 +420,19 @@ class Sam3Verifier:
                 # Reusable image state across multi-class concepts
                 state = self._processor.set_image(pil_img)
 
+                def _infer_scores_only(s: Any, c: str) -> dict[str, Any]:
+                    # Respect instance-level monkeypatches (e.g., in unit tests).
+                    if "infer_concept" in self.__dict__:
+                        return self.infer_concept(s, c)
+                    return self.infer_concept(s, c, need_masks=False, need_boxes=False)
+
                 # Complex query evaluation: AND / OR
                 if " AND " in query:
                     sub_queries = [q.strip() for q in query.split(" AND ") if q.strip()]
                     concept_scores: list[float] = []
                     concept_passes: list[bool] = []
                     for sub in sub_queries:
-                        res = self.infer_concept(state, sub)
+                        res = _infer_scores_only(state, sub)
                         scores = res["scores"]
                         top = res["max_score"]
                         concept_scores.append(top)
@@ -345,12 +442,13 @@ class Sam3Verifier:
                     winning_score = float(min(concept_scores)) if concept_scores else 0.0
                     outcome = OUTCOME_ACCEPT if all_passed else OUTCOME_REJECT
 
-                elif " OR " in query:
-                    sub_queries = [q.strip() for q in query.split(" OR ") if q.strip()]
+                elif " OR " in query or "," in query:
+                    sep = " OR " if " OR " in query else ","
+                    sub_queries = [q.strip() for q in query.split(sep) if q.strip()]
                     concept_scores: list[float] = []
                     concept_passes: list[bool] = []
                     for sub in sub_queries:
-                        res = self.infer_concept(state, sub)
+                        res = _infer_scores_only(state, sub)
                         scores = res["scores"]
                         top = res["max_score"]
                         concept_scores.append(top)
@@ -370,7 +468,7 @@ class Sam3Verifier:
                         concept_scores = []
                         concept_passes = []
                         for sub in subjects:
-                            res = self.infer_concept(state, sub)
+                            res = _infer_scores_only(state, sub)
                             scores = res["scores"]
                             top = res["max_score"]
                             concept_scores.append(top)
@@ -380,7 +478,7 @@ class Sam3Verifier:
                         outcome = OUTCOME_ACCEPT if any_passed else OUTCOME_REJECT
                     else:
                         target_concept = subjects[0] if subjects else query
-                        res = self.infer_concept(state, target_concept)
+                        res = _infer_scores_only(state, target_concept)
                         scores = res["scores"]
                         winning_score = res["max_score"]
                         has_match = bool(np.any(scores >= threshold))

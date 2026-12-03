@@ -34,7 +34,7 @@ from app.curation.connectors.base import (
 from app.curation.connectors.open_vocab import scan_candidates
 from app.curation.connectors.query_terms import match_labels
 from app.core.config import get_settings
-from app.core.exceptions import FatalConnectorError, JobStopped, TransientConnectorError
+from app.core.exceptions import CandidateWindowFull, FatalConnectorError, JobStopped, TransientConnectorError
 from app.curation.domain.enums import SourceType
 from app.curation.services.format_conversion import BBox, ClassRegistry, boxes_to_yolo_lines
 

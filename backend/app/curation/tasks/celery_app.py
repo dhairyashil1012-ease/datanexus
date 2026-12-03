@@ -76,7 +76,7 @@ celery_app.conf.update(
         },
         "batch-lifecycle-reconcile": {
             "task": "app.tasks.batch_orchestration.reconcile_batch_lifecycle",
-            "schedule": 60.0,
+            "schedule": 300.0,
         },
     },
 )

@@ -21,6 +21,11 @@ from app.curation.services.format_conversion import (
     parse_yolo_txt,
 )
 from app.curation.storage import asset_files
+from app.utils.xanylabeling_validator import (
+    inspect_image_file,
+    normalize_xanylabeling_payload,
+    validate_batch,
+)
 
 
 @dataclass
@@ -100,6 +105,8 @@ class ExportService:
             count = self._build_keypoint(assets, staging_dir, images_dir, on_progress)
         elif export_format in (ExportFormat.LABELME, "labelme"):
             count = self._build_labelme(assets, staging_dir, images_dir, on_progress)
+        elif str(export_format).lower() in ("xanylabeling", "xanylabeling_verification", "verification"):
+            count = self._build_xanylabeling_verification(assets, staging_dir, on_progress)
         else:
             raise ValueError(f"Unknown export format: {export_format}")
 
@@ -693,6 +700,44 @@ class ExportService:
         (staging_dir / "person_keypoints.json").write_text(json.dumps(coco_kp, indent=2))
         return included
 
+    @staticmethod
+    def _write_valid_labelme_json(
+        ann_path: Path | None,
+        out_json_path: Path,
+        dest_img_name: str,
+        width: int,
+        height: int,
+        dest_img_path: Path | None = None,
+        relative_image_path: str | None = None,
+    ) -> None:
+        """Write a valid X-AnyLabeling / LabelMe JSON sidecar, normalizing imagePath and schema."""
+        payload: dict | None = None
+        if ann_path and ann_path.exists():
+            try:
+                loaded = json.loads(ann_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    payload = loaded
+            except Exception:
+                payload = None
+
+        actual_w, actual_h = int(width or 640), int(height or 480)
+        if dest_img_path is not None:
+            iw, ih, ierr = inspect_image_file(dest_img_path)
+            if not ierr and iw and ih:
+                actual_w, actual_h = iw, ih
+        elif payload:
+            actual_w = int(width or payload.get("imageWidth") or 640)
+            actual_h = int(height or payload.get("imageHeight") or 480)
+
+        rel_img = relative_image_path if relative_image_path is not None else str(dest_img_name)
+        normalized = normalize_xanylabeling_payload(
+            payload,
+            relative_image_path=rel_img,
+            width=actual_w,
+            height=actual_h,
+        )
+        out_json_path.write_text(json.dumps(normalized, indent=2, allow_nan=False), encoding="utf-8")
+
     # -- labelme: Raw LabelMe / XAnyLabeling JSONs ------------------------------
 
     def _build_labelme(self, assets, staging_dir, images_dir, on_progress) -> int:
@@ -709,21 +754,78 @@ class ExportService:
             stem = dest_img.stem
 
             ann_path = Path(asset.annotation_nas_path) if asset.annotation_nas_path else None
-            if ann_path and ann_path.exists():
-                shutil.copy2(ann_path, annos_dir / f"{stem}.json")
-            else:
-                (annos_dir / f"{stem}.json").write_text(json.dumps({
-                    "version": "2.4.0",
-                    "shapes": [],
-                    "imagePath": dest_img.name,
-                    "imageHeight": asset.height or 480,
-                    "imageWidth": asset.width or 640,
-                }, indent=2))
+            self._write_valid_labelme_json(
+                ann_path,
+                annos_dir / f"{stem}.json",
+                dest_img.name,
+                asset.width or 640,
+                asset.height or 480,
+                dest_img_path=dest_img,
+                relative_image_path=f"../images/{dest_img.name}",
+            )
 
             included += 1
             if on_progress:
                 on_progress(i + 1)
 
+        return included
+
+    def _build_xanylabeling_verification(self, assets, staging_dir, on_progress, batch_id: str = "batch_001") -> int:
+        """Build a portable co-located X-AnyLabeling verification bundle with validation_report.json."""
+        default_images_dir = staging_dir / "images"
+        if default_images_dir.exists() and not any(default_images_dir.iterdir()):
+            default_images_dir.rmdir()
+
+        batch_dir = staging_dir / "xanylabeling_export" / batch_id
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        used_stems: set[str] = set()
+        labels: set[str] = set()
+        included = 0
+
+        for i, asset in enumerate(assets):
+            asset = _localize(asset)
+            if not asset.nas_path or not Path(asset.nas_path).exists():
+                continue
+            src_img = Path(asset.nas_path)
+            stem = src_img.stem
+            if stem in used_stems:
+                suffix_idx = 1
+                while f"{src_img.stem}_{suffix_idx}" in used_stems:
+                    suffix_idx += 1
+                stem = f"{src_img.stem}_{suffix_idx}"
+            used_stems.add(stem)
+
+            dest_img = batch_dir / f"{stem}{src_img.suffix}"
+            shutil.copy2(src_img, dest_img)
+
+            ann_path = Path(asset.annotation_nas_path) if asset.annotation_nas_path else None
+            out_json = batch_dir / f"{stem}.json"
+            self._write_valid_labelme_json(
+                ann_path,
+                out_json,
+                dest_img.name,
+                asset.width or 640,
+                asset.height or 480,
+                dest_img_path=dest_img,
+                relative_image_path=dest_img.name,
+            )
+            try:
+                written = json.loads(out_json.read_text(encoding="utf-8"))
+                for sh in written.get("shapes", []):
+                    if isinstance(sh, dict) and sh.get("label"):
+                        labels.add(str(sh["label"]))
+            except Exception:
+                pass
+
+            included += 1
+            if on_progress:
+                on_progress(i + 1)
+
+        if labels:
+            (batch_dir / "classes.txt").write_text("\n".join(sorted(labels)) + "\n", encoding="utf-8")
+
+        report = validate_batch(batch_dir, batch_id=batch_id, require_non_empty=True)
+        (batch_dir / "validation_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         return included
 
     # -- voc: Pascal VOC XML ----------------------------------------------------
@@ -1139,37 +1241,6 @@ class ExportService:
             }],
         }
         (staging_dir / "person_keypoints.json").write_text(json.dumps(coco_kp, indent=2))
-        return included
-
-    # -- labelme: Standard LabelMe / X-AnyLabeling JSON sidecars ----------------
-
-    def _build_labelme(self, assets, staging_dir, images_dir, on_progress) -> int:
-        ann_dir = staging_dir / "annotations"
-        ann_dir.mkdir(exist_ok=True)
-        included = 0
-        for i, asset in enumerate(assets):
-            asset = _localize(asset)
-            if not asset.nas_path or not Path(asset.nas_path).exists():
-                continue
-            dest_img = images_dir / Path(asset.nas_path).name
-            shutil.copy2(asset.nas_path, dest_img)
-            stem = dest_img.stem
-
-            if asset.annotation_nas_path and Path(asset.annotation_nas_path).exists():
-                shutil.copy2(asset.annotation_nas_path, ann_dir / f"{stem}.json")
-            else:
-                raw_json = {
-                    "version": "2.4.0",
-                    "flags": {},
-                    "shapes": [],
-                    "imagePath": dest_img.name,
-                    "imageHeight": asset.height or 480,
-                    "imageWidth": asset.width or 640,
-                }
-                (ann_dir / f"{stem}.json").write_text(json.dumps(raw_json, indent=2))
-            included += 1
-            if on_progress:
-                on_progress(i + 1)
         return included
 
     @staticmethod

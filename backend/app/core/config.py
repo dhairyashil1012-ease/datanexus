@@ -127,6 +127,8 @@ class Settings(BaseSettings):
     kaggle_username: str = ""
     kaggle_key: str = ""
     kaggle_api_token: str = ""
+    kaggle_max_dataset_bytes: int = 5 * 1024 * 1024 * 1024  # 5 GB cap per dataset
+    kaggle_lazy_batch_size: int = 50
     youtube_api_key: str = ""
     batch_accepted_target: int = 600
     download_candidate_window: int = 600

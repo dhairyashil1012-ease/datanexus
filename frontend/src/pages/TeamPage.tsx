@@ -9,8 +9,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { listUsers, createUser, toggleUserActive, UserRecord } from '@/api/annotation'
-import { UserPlusIcon, PowerIcon, LaptopIcon, UsersIcon, ShieldCheckIcon, RefreshCwIcon, DownloadIcon, TerminalIcon, CheckCircle2Icon } from 'lucide-react'
+import { listUsers, createUser, toggleUserActive, deleteUser, UserRecord } from '@/api/annotation'
+import { UserPlusIcon, PowerIcon, Trash2Icon, LaptopIcon, UsersIcon, ShieldCheckIcon, RefreshCwIcon, DownloadIcon, TerminalIcon, CheckCircle2Icon } from 'lucide-react'
 
 interface DeviceRecord {
   id: number
@@ -84,12 +84,24 @@ export function TeamPage() {
     }
   }
 
-  const handleToggle = async (userId: number) => {
+  const handleToggle = async (userId: number, currentActive: boolean) => {
     try {
-      await toggleUserActive(userId)
+      await toggleUserActive(userId, !currentActive)
       loadUsersData()
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Failed to toggle user status')
+    }
+  }
+
+  const handleDelete = async (userId: number, targetUsername: string) => {
+    if (!window.confirm(`Delete user "${targetUsername}"? This action cannot be undone.`)) {
+      return
+    }
+    try {
+      await deleteUser(userId)
+      loadUsersData()
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Failed to delete user')
     }
   }
 
@@ -219,18 +231,26 @@ export function TeamPage() {
                           <TableCell className="text-xs text-muted-foreground">
                             {new Date(u.created_at).toLocaleDateString()}
                           </TableCell>
-                          <TableCell className="text-right">
+                          <TableCell className="text-right space-x-1">
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => handleToggle(u.id)}
+                              onClick={() => handleToggle(u.id, u.is_active)}
                               title={u.is_active ? 'Disable User' : 'Enable User'}
                             >
                               <PowerIcon
                                 className={`size-4 ${
-                                  u.is_active ? 'text-destructive' : 'text-emerald-500'
+                                  u.is_active ? 'text-amber-500' : 'text-emerald-500'
                                 }`}
                               />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleDelete(u.id, u.username)}
+                              title="Delete User"
+                            >
+                              <Trash2Icon className="size-4 text-destructive" />
                             </Button>
                           </TableCell>
                         </TableRow>

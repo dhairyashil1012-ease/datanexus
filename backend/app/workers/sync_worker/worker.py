@@ -70,9 +70,10 @@ def process_catalog_scan(db: Session, job: SyncJob, mock_base_dir: Optional[str]
     dataset.catalog_state = "SCANNING"
     db.commit()
 
-    # Determine adapter: mock vs real rclone
+    # Determine adapter: local/mock vs real rclone
     rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
-    is_mock = mock_base_dir is not None or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
+    has_local_dataset = bool(dataset.remote_path and Path(dataset.remote_path).exists())
+    is_mock = mock_base_dir is not None or has_local_dataset or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
     if is_mock:
         if dataset.remote_path and Path(dataset.remote_path).exists():
             base = Path("/data")

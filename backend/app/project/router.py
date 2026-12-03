@@ -1,8 +1,13 @@
 """FastAPI Router for Project Management Domain."""
 
+import os
+import tempfile
 import uuid
+import zipfile
+from pathlib import Path
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -22,6 +27,7 @@ from app.project.schemas import (
     ProjectReviewItemSummary,
     ProjectStatisticsResponse,
     ProjectUpdateRequest,
+    ProjectAssetEligibilitySummary,
     AiPredictionResponse,
     AnnotationReviewResponse,
     AnnotationReviewActionRequest,
@@ -118,6 +124,24 @@ def get_project_statistics(
     if not stats:
         raise HTTPException(status_code=404, detail="Project not found")
     return stats
+
+
+@router.get("/{project_id}/assets/eligibility", response_model=ProjectAssetEligibilitySummary)
+def get_project_asset_eligibility(
+    project_id: uuid.UUID,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    source_type: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "REVIEWER", "ANNOTATOR"])),
+    db: Session = Depends(get_db),
+):
+    """Get exact eligible asset counts and IDs for batching under this project."""
+    try:
+        return ProjectService.get_project_asset_eligibility(
+            db, project_id, status_filter=status_filter, source_type=source_type, search=search
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.get("/{project_id}/images", response_model=ProjectImagesResponse)
@@ -404,6 +428,111 @@ def export_project(
         return ProjectService.export_project(db, project_id, export_format)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/{project_id}/xanylabeling-export")
+def download_xanylabeling_verification_export(
+    project_id: uuid.UUID,
+    strict: bool = Query(False, description="Fail with 422 if any image/JSON pair fails validation"),
+    current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "REVIEWER", "ANNOTATOR"])),
+    db: Session = Depends(get_db),
+):
+    """Build and download a portable, validated X-AnyLabeling verification ZIP archive."""
+    proj = ProjectService.get_project(db, project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        res = ProjectService.export_project(db, project_id, "XANYLABELING")
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    val_status = res.get("validation_status", "INVALID")
+    if strict and val_status != "READY_FOR_VERIFICATION":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": f"Batch validation status is {val_status}",
+                "validation_report": res.get("validation_report"),
+            },
+        )
+
+    zip_path = Path(res["zip_path"])
+    if not zip_path.exists():
+        raise HTTPException(status_code=404, detail="Generated verification archive not found")
+
+    return FileResponse(
+        path=str(zip_path),
+        filename=res["filename"],
+        media_type="application/zip",
+        headers={"X-Validation-Status": str(val_status)},
+    )
+
+
+@router.post("/{project_id}/xanylabeling/repair")
+def repair_project_xanylabeling_annotations(
+    project_id: uuid.UUID,
+    source_dir: Optional[str] = Query(None, description="Optional local dataset directory to repair"),
+    update_remote_annotations: bool = Query(False, description="Update NAS annotations/*.json relative imagePath"),
+    current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "REVIEWER"])),
+    db: Session = Depends(get_db),
+):
+    """Non-destructively repair a project's existing local or NAS annotations into a verified portable export."""
+    from app.annotation.models import Dataset
+    from app.curation.connectors.nas.base import open_client
+    from app.curation.services.nas_config_service import get_active_storage_params
+    from app.utils.xanylabeling_validator import repair_batch_directory, repair_nas_batch
+
+    proj = ProjectService.get_project(db, project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    nas_root = Path(os.getenv("LOCAL_WORK_DIR", "/app/work_data"))
+    exports_dir = nas_root / "exports" / "repaired"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    batch_id = f"batch_{proj.project_code}"
+
+    target_source = Path(source_dir) if source_dir else None
+    if target_source is None:
+        ds = db.query(Dataset).filter(Dataset.project_id == project_id).first()
+        if ds and ds.remote_path and Path(ds.remote_path).is_dir():
+            target_source = Path(ds.remote_path)
+        elif ds and (Path("/data/datasets") / ds.name).is_dir():
+            target_source = Path("/data/datasets") / ds.name
+
+    out_export_root = Path(tempfile.mkdtemp(prefix=f"repair_{proj.project_code}_")) / "xanylabeling_export"
+    if target_source and target_source.is_dir():
+        report = repair_batch_directory(
+            source_dir=target_source,
+            output_dir=out_export_root,
+            batch_id=batch_id,
+        )
+    elif proj.nas_path:
+        params = get_active_storage_params()
+        if not params:
+            raise HTTPException(status_code=400, detail="NAS storage is not configured")
+        with open_client(params) as client:
+            report = repair_nas_batch(
+                nas_client=client,
+                remote_dataset_dir=proj.nas_path,
+                output_dir=out_export_root,
+                batch_id=batch_id,
+                update_remote_annotations=update_remote_annotations,
+            )
+    else:
+        raise HTTPException(status_code=404, detail="No local or NAS source directory found to repair")
+
+    zip_path = exports_dir / f"{proj.project_code}_repaired.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, _, files in os.walk(out_export_root.parent):
+            for fname in files:
+                fpath = Path(root) / fname
+                zf.write(fpath, fpath.relative_to(out_export_root.parent))
+
+    return {
+        "zip_path": str(zip_path),
+        "filename": zip_path.name,
+        "validation_report": report,
+    }
 
 
 @router.get("/{project_id}/versions/{version_id}/download")

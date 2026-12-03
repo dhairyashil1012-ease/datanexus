@@ -92,6 +92,8 @@ export function ProjectNewPage() {
   const [projectCode, setProjectCode] = useState('')
   const [targetCount, setTargetCount] = useState<string>('')
   const [description, setDescription] = useState('')
+  const [labelInput, setLabelInput] = useState('')
+  const [targetLabels, setTargetLabels] = useState<string[]>([])
 
   // Step 2: Annotation Task
   const [taskType, setTaskType] = useState('OBJECT_DETECTION')
@@ -257,6 +259,30 @@ export function ProjectNewPage() {
     }
   }
 
+  const addLabelsFromInput = () => {
+    const parts = labelInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (parts.length === 0) return
+    setTargetLabels((prev) => {
+      const existingLower = new Set(prev.map((x) => x.toLowerCase()))
+      const next = [...prev]
+      for (const p of parts) {
+        if (!existingLower.has(p.toLowerCase())) {
+          existingLower.add(p.toLowerCase())
+          next.push(p)
+        }
+      }
+      return next
+    })
+    setLabelInput('')
+  }
+
+  const removeTargetLabel = (idx: number) => {
+    setTargetLabels((prev) => prev.filter((_, i) => i !== idx))
+  }
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
     if (!name.trim()) {
@@ -268,24 +294,35 @@ export function ProjectNewPage() {
     setSubmitting(true)
     try {
       const cleanName = name.trim().toLowerCase()
+      const pendingParts = labelInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const combinedLabels = [...targetLabels]
+      const seenLower = new Set(combinedLabels.map((x) => x.toLowerCase()))
+      for (const p of pendingParts) {
+        if (!seenLower.has(p.toLowerCase())) {
+          seenLower.add(p.toLowerCase())
+          combinedLabels.push(p)
+        }
+      }
+      const finalLabels = combinedLabels.length > 0 ? combinedLabels : [cleanName]
       const parsedCount = targetCount.trim() ? parseInt(targetCount.trim(), 10) : undefined
       const finalTarget = parsedCount && !isNaN(parsedCount) && parsedCount > 0 ? parsedCount : 100
-      const defaultTaxonomy = [
-        {
-          id: 0,
-          name: cleanName,
-          synonyms: [],
-          prompts: [cleanName],
-          color: DEFAULT_COLORS[0],
-        },
-      ]
+      const defaultTaxonomy = finalLabels.map((lbl, idx) => ({
+        id: idx,
+        name: lbl,
+        synonyms: [],
+        prompts: [lbl],
+        color: DEFAULT_COLORS[idx % DEFAULT_COLORS.length],
+      }))
 
       const payload = {
         name: name.trim(),
         project_code: projectCode.trim() || undefined,
         description: description.trim() || undefined,
         task_type: taskType,
-        target_labels: [cleanName],
+        target_labels: finalLabels,
         label_taxonomy: defaultTaxonomy,
         target_count: finalTarget,
         storage_destination: storageDestination,
@@ -293,13 +330,13 @@ export function ProjectNewPage() {
         ai_config: {
           sam3: {
             enabled: true,
-            confidence_threshold: 0.5,
+            confidence_threshold: 0.35,
             mask_threshold: 0.5,
           },
           vlm: {
             enabled: false,
             provider: 'gemini',
-            filter_prompt: `Is this image relevant to ${cleanName}?`,
+            filter_prompt: `Is this image relevant to ${finalLabels.join(', ')}?`,
           },
           dedup: {
             enabled: true,
@@ -443,6 +480,57 @@ export function ProjectNewPage() {
                   />
                   <p className="text-[11px] text-muted-foreground">The overall curated images quota for this project (default: 100).</p>
                 </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="proj-labels" className="text-xs font-medium">
+                  Target Labels / Class Taxonomy <span className="text-muted-foreground font-normal">(Multi-Label)</span>
+                </Label>
+                <div className="flex gap-2">
+                  <Input
+                    id="proj-labels"
+                    placeholder="e.g. Fire, Smoke (press Enter or Add)"
+                    value={labelInput}
+                    onChange={(e) => setLabelInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        addLabelsFromInput()
+                      }
+                    }}
+                  />
+                  <Button type="button" variant="outline" onClick={addLabelsFromInput}>
+                    Add
+                  </Button>
+                </div>
+                {targetLabels.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {targetLabels.map((lbl, idx) => (
+                      <Badge
+                        key={lbl}
+                        variant="secondary"
+                        className="flex items-center gap-1.5 px-2.5 py-1 text-xs"
+                      >
+                        <span
+                          className="size-2 rounded-full"
+                          style={{ backgroundColor: DEFAULT_COLORS[idx % DEFAULT_COLORS.length] }}
+                        />
+                        {lbl}
+                        <button
+                          type="button"
+                          onClick={() => removeTargetLabel(idx)}
+                          className="ml-0.5 text-muted-foreground hover:text-destructive"
+                          aria-label={`Remove ${lbl}`}
+                        >
+                          ×
+                        </button>
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+                <p className="text-[11px] text-muted-foreground">
+                  Add each object/region class separately (e.g. <code>Fire</code>, <code>Smoke</code>). Used for SAM 3.1 filtering, auto-annotation, X-AnyLabeling, and export.
+                </p>
               </div>
 
               <div className="space-y-1.5">

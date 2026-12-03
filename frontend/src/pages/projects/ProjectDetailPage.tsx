@@ -866,7 +866,7 @@ export function ProjectDetailPage() {
               <Button
                 size="sm"
                 onClick={() => {
-                  setJobQuery((project.target_labels || [])[0] || project.name)
+                  setJobQuery((project.target_labels || []).join(', ') || project.name)
                   setShowJobModal(true)
                 }}
                 className="gap-1.5 text-xs"
@@ -1465,7 +1465,7 @@ export function ProjectDetailPage() {
                 <span className="text-[10px] text-muted-foreground">Default: Project Taxonomy Prompts</span>
               </div>
               <Input
-                placeholder={`Leave blank to use project taxonomy: "${(project.target_labels || [])[0] || project.name}"`}
+                placeholder={`Leave blank to use project taxonomy: "${(project.target_labels || []).join(', ') || project.name}"`}
                 value={jobQuery}
                 onChange={(e) => setJobQuery(e.target.value)}
                 className="h-9 text-xs"

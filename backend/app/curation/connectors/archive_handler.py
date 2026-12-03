@@ -235,3 +235,164 @@ def discover_valid_images(
             logger.debug(f"[ARCHIVE DISCOVERY] Skipping invalid/corrupt image {file_path.name}: {e}")
             continue
 
+
+class LazyZipExtractor:
+    """Producer-consumer lazy ZIP extractor.
+
+    Reads the ZIP central directory once without unpacking the archive,
+    interleaves image members across folders for diversity, and extracts
+    only one micro-batch (e.g. 50 images + matching annotations) at a time
+    into a scratch directory, cleaning up after each item/batch.
+    """
+
+    def __init__(
+        self,
+        zip_path: Path,
+        scratch_dir: Path,
+        *,
+        interleave_folders: bool = True,
+    ):
+        self.zip_path = Path(zip_path)
+        self.scratch_dir = Path(scratch_dir)
+        self.interleave_folders = interleave_folders
+        self._image_members: list[zipfile.ZipInfo] = []
+        self._member_by_path: dict[str, zipfile.ZipInfo] = {}
+        self._nested_zips: list[zipfile.ZipInfo] = []
+        self._indexed = False
+
+    @staticmethod
+    def _is_ignored(name: str) -> bool:
+        if not name or name.endswith("/"):
+            return True
+        if name.startswith("__MACOSX/") or "/__MACOSX/" in name:
+            return True
+        base = os.path.basename(name)
+        if base.startswith("._") or base.startswith("."):
+            return True
+        parts = Path(name).parts
+        if ".." in parts or name.startswith("/") or name.startswith("\\"):
+            return True
+        return False
+
+    def _ensure_indexed(self) -> None:
+        if self._indexed:
+            return
+        with zipfile.ZipFile(self.zip_path, "r") as zf:
+            raw_images: list[zipfile.ZipInfo] = []
+            for info in zf.infolist():
+                if info.is_dir() or self._is_ignored(info.filename):
+                    continue
+                norm = Path(info.filename).as_posix()
+                self._member_by_path[norm] = info
+                lower = norm.lower()
+                if lower.endswith(".zip"):
+                    self._nested_zips.append(info)
+                elif Path(lower).suffix in SUPPORTED_IMAGE_EXTENSIONS:
+                    raw_images.append(info)
+
+        raw_images.sort(key=lambda m: m.filename)
+        if self.interleave_folders and len(raw_images) > 1:
+            from collections import deque
+
+            buckets: dict[str, deque[zipfile.ZipInfo]] = {}
+            for m in raw_images:
+                parent = str(Path(m.filename).parent)
+                buckets.setdefault(parent, deque()).append(m)
+            ordered: list[zipfile.ZipInfo] = []
+            keys = list(buckets.keys())
+            while keys:
+                next_keys = []
+                for k in keys:
+                    q = buckets[k]
+                    if q:
+                        ordered.append(q.popleft())
+                    if q:
+                        next_keys.append(k)
+                keys = next_keys
+            self._image_members = ordered
+        else:
+            self._image_members = raw_images
+        self._indexed = True
+
+    @property
+    def total_images(self) -> int:
+        self._ensure_indexed()
+        return len(self._image_members)
+
+    @property
+    def nested_zip_names(self) -> list[str]:
+        self._ensure_indexed()
+        return [m.filename for m in self._nested_zips]
+
+    def _find_annotation_member(self, img_rel_posix: str) -> zipfile.ZipInfo | None:
+        p = Path(img_rel_posix)
+        stem = p.stem
+        parent = p.parent
+
+        for ext in (".xml", ".txt", ".json"):
+            cand = (parent / f"{stem}{ext}").as_posix()
+            if cand in self._member_by_path:
+                return self._member_by_path[cand]
+
+        for ann_dir in ("annotations", "labels", "label", "annotation"):
+            adir = parent.parent / ann_dir if parent != Path(".") else Path(ann_dir)
+            for ext in (".xml", ".txt", ".json"):
+                cand = (adir / f"{stem}{ext}").as_posix()
+                if cand in self._member_by_path:
+                    return self._member_by_path[cand]
+
+        for jname in ("annotations.json", "instances.json", "train.json", "val.json"):
+            if jname in self._member_by_path:
+                return self._member_by_path[jname]
+
+        return None
+
+    def _extract_member(self, zf: zipfile.ZipFile, info: zipfile.ZipInfo, dest_root: Path) -> Path | None:
+        dest_path = (dest_root / info.filename).resolve()
+        if not is_safe_path(dest_root, dest_path):
+            return None
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info, "r") as src, open(dest_path, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        return dest_path
+
+    def iter_images(
+        self,
+        start_index: int = 0,
+        batch_size: int = 50,
+    ) -> Iterator[tuple[int, Path, Path | None, str]]:
+        """Yields (index, extracted_img_path, extracted_ann_path, rel_path) in lazy micro-batches.
+
+        Only `batch_size` items are extracted into scratch_dir at a time; each
+        batch directory is removed once its items are consumed or if iteration
+        stops early.
+        """
+        self._ensure_indexed()
+        n = len(self._image_members)
+        if start_index >= n:
+            return
+
+        step = max(1, batch_size)
+        for batch_start in range(start_index, n, step):
+            batch_end = min(n, batch_start + step)
+            batch_dir = self.scratch_dir / f"batch_{batch_start}_{batch_end}"
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                extracted_batch: list[tuple[int, Path, Path | None, str]] = []
+                with zipfile.ZipFile(self.zip_path, "r") as zf:
+                    for idx in range(batch_start, batch_end):
+                        info = self._image_members[idx]
+                        rel_posix = Path(info.filename).as_posix()
+                        img_path = self._extract_member(zf, info, batch_dir)
+                        if img_path is None:
+                            continue
+                        ann_info = self._find_annotation_member(rel_posix)
+                        ann_path = self._extract_member(zf, ann_info, batch_dir) if ann_info else None
+                        extracted_batch.append((idx, img_path, ann_path, rel_posix))
+
+                for item in extracted_batch:
+                    yield item
+            finally:
+                shutil.rmtree(batch_dir, ignore_errors=True)
+
+

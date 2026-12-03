@@ -20,7 +20,7 @@ import { useJobProgressSocket } from '@/hooks/useJobProgressSocket'
 import { getJobActions } from '@/lib/transitions'
 import { JOB_TERMINAL_STATUSES } from '@/api/types'
 import { getHandoffStatus, sendJobToAnnotation, HandoffStatus } from '@/api/annotation'
-import { SendIcon, CheckCircleIcon, ArrowLeftIcon } from 'lucide-react'
+import { SendIcon, CheckCircleIcon } from 'lucide-react'
 
 export function JobDetailPage() {
   const { jobId } = useParams<{ jobId: string }>()
@@ -68,19 +68,16 @@ export function JobDetailPage() {
       <Topbar
         title="Job detail"
         left={
-          backProjectId ? (
-            <Button asChild variant="ghost" size="sm">
-              <Link to={`/projects/${backProjectId}?tab=runs`}>
-                <ArrowLeftIcon className="size-4 mr-1.5" /> Back to Runs
-              </Link>
+          <div className="flex items-center gap-1">
+            {backProjectId && (
+              <Button asChild variant="ghost" size="sm" className="px-2">
+                <Link to={`/projects/${backProjectId}?tab=runs`}>Runs</Link>
+              </Button>
+            )}
+            <Button asChild variant="ghost" size="sm" className="px-2">
+              <Link to="/jobs">Jobs</Link>
             </Button>
-          ) : (
-            <Button asChild variant="ghost" size="sm">
-              <Link to="/jobs">
-                <ArrowLeftIcon className="size-4 mr-1.5" /> Jobs
-              </Link>
-            </Button>
-          )
+          </div>
         }
         right={
           job && (

@@ -140,6 +140,25 @@ class CanonicalSelector:
             dup_classes = list(getattr(duplicate, "classes", None) or [])
             canonical.classes = list(dict.fromkeys(can_classes + dup_classes))
 
+            # 4b. Preserve unverified source search labels/queries separately from verified annotations
+            can_src_labels = list(can_meta.get("source_labels", []))
+            dup_src_labels = list(dup_meta.get("source_labels", []))
+            for meta_obj in (can_meta, dup_meta):
+                sq = meta_obj.get("source_query")
+                if sq and sq not in can_src_labels and sq not in dup_src_labels:
+                    dup_src_labels.append(sq)
+            merged_src_labels = list(dict.fromkeys(can_src_labels + dup_src_labels))
+            if merged_src_labels:
+                can_meta["source_labels"] = merged_src_labels
+
+            can_job_ids = list(can_meta.get("source_job_ids", []))
+            if getattr(canonical, "job_id", None) and str(canonical.job_id) not in can_job_ids:
+                can_job_ids.append(str(canonical.job_id))
+            if getattr(duplicate, "job_id", None) and str(duplicate.job_id) not in can_job_ids:
+                can_job_ids.append(str(duplicate.job_id))
+            if can_job_ids:
+                can_meta["source_job_ids"] = can_job_ids
+
             # 5. Annotation file inheritance if canonical has none
             can_has_file = (
                 getattr(canonical, "annotation_nas_path", None)

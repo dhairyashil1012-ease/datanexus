@@ -27,6 +27,7 @@ discovery/shard query reads from that.
 
 import json
 import logging
+import os
 import re
 import sqlite3
 from collections import defaultdict
@@ -97,7 +98,7 @@ _DATASETS = {
         ),
     ),
 }
-_DEFAULT_DATASET = "full"
+_DEFAULT_DATASET = "mini"
 
 
 def _dataset(name: str) -> _Dataset:
@@ -134,6 +135,11 @@ def _ensure_dataset_cached(dataset: _Dataset, metadata_only: bool = False) -> Pa
             continue
         if (cache_dir / archive.sentinel).exists():
             continue
+        if archive.size_bytes > 1_000_000_000 and os.getenv("NUIMAGES_ALLOW_FULL") != "1":
+            raise FatalConnectorError(
+                f"Skipping oversized nuImages archive {archive.filename} ({archive.size_bytes / 1e9:.1f} GB); "
+                "use nuimages-v1.0-mini or set NUIMAGES_ALLOW_FULL=1"
+            )
         with exclusive_cache_lock(cache_dir / ".dataset.lock"):
             if (cache_dir / archive.sentinel).exists():
                 continue
@@ -317,17 +323,13 @@ class NuImagesConnector:
                     )
                 ]
 
-            # The categories could not fill the limit, or none names this query
-            # ("kitchen", "golden retriever"): fill the rest from every other image and let
-            # the relevance filter decide (open_vocab.py). Not for explicit overrides.
+            # Only scan extra non-matching frames if at least one category matched
+            # (never download nuImages archives for unrelated queries like "fire, smoke").
             scan_tokens: list[str] = []
-            if len(tokens) < limit and not explicit_categories:
-                exclude_sql = ""
-                exclude_args: tuple = ()
-                if matched:
-                    placeholders = ",".join("?" * len(matched))
-                    exclude_sql = f"WHERE token NOT IN (SELECT token FROM anns WHERE category IN ({placeholders})) "
-                    exclude_args = tuple(sorted(matched))
+            if matched and len(tokens) < limit and not explicit_categories:
+                placeholders = ",".join("?" * len(matched))
+                exclude_sql = f"WHERE token NOT IN (SELECT token FROM anns WHERE category IN ({placeholders})) "
+                exclude_args = tuple(sorted(matched))
                 scan_tokens = [
                     row[0]
                     for row in conn.execute(

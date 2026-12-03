@@ -621,17 +621,49 @@ def run_deduplication(self, job_id: str):
         cross_dedup = CrossBatchDeduplicator(db)
         duplicate_count = 0
 
-        # Level 1: Fast SHA256 index lookup
+        # Level 1: Fast SHA256 index lookup (intra-job + project-scoped cross-job)
         sha_map: dict[str, Asset] = {}
+        if job.project_id:
+            from app.curation.db.models.job import Job
+            prior_project_assets = (
+                db.query(Asset)
+                .join(Job, Job.id == Asset.job_id)
+                .filter(
+                    Job.project_id == job.project_id,
+                    Asset.job_id != job_uuid,
+                    Asset.checksum_sha256.isnot(None),
+                    Asset.status.in_([
+                        AssetStatus.RELEVANCE_PASSED,
+                        AssetStatus.PROMOTED,
+                        AssetStatus.READY_FOR_UPLOAD,
+                        AssetStatus.COMPLETED,
+                        AssetStatus.NAS_VERIFIED,
+                    ]),
+                )
+                .all()
+            )
+            for pa in prior_project_assets:
+                if pa.checksum_sha256 and pa.checksum_sha256 not in sha_map:
+                    sha_map[pa.checksum_sha256] = pa
+
         for a in assets:
             if not a.checksum_sha256:
                 continue
+            # Ensure source_query is tagged in asset_metadata before dedup merge
+            meta = dict(a.asset_metadata or {})
+            if job.query and "source_query" not in meta:
+                meta["source_query"] = job.query
+                a.asset_metadata = meta
             if a.checksum_sha256 in sha_map:
                 existing = sha_map[a.checksum_sha256]
-                winner, loser = CanonicalSelector.select_canonical(existing, a)
-                CanonicalSelector.apply_duplicate_relationship(winner, loser)
-                sha_map[a.checksum_sha256] = winner
-                delete_asset_files(loser)
+                if existing.job_id != job_uuid:
+                    # Cross-job project duplicate: keep prior canonical asset and merge provenance
+                    CanonicalSelector.apply_duplicate_relationship(existing, a)
+                else:
+                    winner, loser = CanonicalSelector.select_canonical(existing, a)
+                    CanonicalSelector.apply_duplicate_relationship(winner, loser)
+                    sha_map[a.checksum_sha256] = winner
+                    delete_asset_files(loser)
                 duplicate_count += 1
             else:
                 sha_map[a.checksum_sha256] = a

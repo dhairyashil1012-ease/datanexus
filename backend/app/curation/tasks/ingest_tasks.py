@@ -37,7 +37,7 @@ from app.core.exceptions import CandidateWindowFull, FatalConnectorError, JobSto
 from app.curation.db.repositories.credential_repository import CredentialRepository
 from app.curation.db.repositories.job_source_task_repository import JobSourceTaskRepository
 from app.db.session import session_scope
-from app.curation.domain.enums import JobSourceTaskStatus, SourceType
+from app.curation.domain.enums import AssetStatus, JobSourceTaskStatus, SourceType
 from app.curation.services.credential_service import CredentialService
 from app.curation.services.job_service import register_source_download_task
 from app.curation.services.standardization_service import AssetRejected
@@ -692,6 +692,8 @@ def download_web_batch(self, job_id: str, job_source_task_id: str, item_dict: di
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = WebScrapeConnector(min_resolution=min_res)
@@ -726,6 +728,8 @@ def download_coco_shard(self, job_id: str, job_source_task_id: str, item_dict: d
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = CocoConnector(min_resolution=min_res, split=item.external_ref.get("split", "val2017"))
@@ -784,6 +788,8 @@ def download_open_images_shard(self, job_id: str, job_source_task_id: str, item_
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = OpenImagesConnector(min_resolution=min_res, split=item.external_ref.get("split", "validation"))
@@ -818,6 +824,8 @@ def download_pascal_voc_shard(self, job_id: str, job_source_task_id: str, item_d
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = PascalVocConnector(min_resolution=min_res)
@@ -852,6 +860,8 @@ def download_visual_genome_shard(self, job_id: str, job_source_task_id: str, ite
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = VisualGenomeConnector(min_resolution=min_res)
@@ -886,6 +896,8 @@ def download_davis_shard(self, job_id: str, job_source_task_id: str, item_dict: 
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = DavisConnector(min_resolution=min_res)
@@ -920,6 +932,8 @@ def download_sun_rgbd_shard(self, job_id: str, job_source_task_id: str, item_dic
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = SunRgbdConnector(min_resolution=min_res)
@@ -962,6 +976,8 @@ def download_nuscenes_shard(self, job_id: str, job_source_task_id: str, item_dic
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = NuImagesConnector(min_resolution=min_res)
@@ -997,6 +1013,8 @@ def download_kitti_shard(self, job_id: str, job_source_task_id: str, item_dict: 
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     connector = KittiConnector(min_resolution=min_res)
@@ -1035,6 +1053,8 @@ def download_nas_share_shard(self, job_id: str, job_source_task_id: str, item_di
 
     with session_scope() as db:
         task = JobSourceTaskRepository(db).get(uuid.UUID(job_source_task_id))
+        if task and task.status in ("completed", "skipped", "failed"):
+            return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
 
     # Credentials are resolved here, inside the worker, from the encrypted config —

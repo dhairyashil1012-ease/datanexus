@@ -13,7 +13,7 @@ export function Topbar({ title, left, right }: { title: string; left?: ReactNode
     <header className="flex h-14 shrink-0 items-center justify-between border-b bg-card px-6">
       <div className="flex items-center gap-3">
         {left}
-        <h1 className="text-base font-semibold">{title}</h1>
+        <h1 className="text-base font-semibold whitespace-nowrap">{title}</h1>
       </div>
       <div className="flex items-center gap-3">
         {right}

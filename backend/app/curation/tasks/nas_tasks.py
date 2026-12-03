@@ -340,6 +340,8 @@ def _offload(
             if asset.annotation_nas_path and not asset_files.is_remote(asset.annotation_nas_path)
             else None
         )
+        if ann_local and ann_local.suffix.lower() == ".xml":
+            ann_local = None
         job_folder = _job_folder_for_asset(db, asset.job_id, cache=job_folder_cache)
 
         custom_storage = (storage_path_cache or {}).get(asset.job_id)
