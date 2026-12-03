@@ -94,7 +94,12 @@ class ProjectService:
             nas_path=nas_p,
             label_taxonomy=taxonomy,
             ai_config=req.ai_config or {
-                "sam3": {"enabled": True, "confidence_threshold": 0.5, "mask_threshold": 0.5},
+                "sam3": {
+                    "enabled": True,
+                    "confidence_threshold": 0.5,
+                    "mask_threshold": 0.5,
+                    "mask_fineness": 0.001,
+                },
                 "vlm": {"enabled": False, "filter_prompt": ""},
                 "dedup": {"enabled": True, "threshold": 0.95},
                 "quality_filter": {"enabled": True, "min_blur_score": 100.0, "min_resolution": [640, 480]},

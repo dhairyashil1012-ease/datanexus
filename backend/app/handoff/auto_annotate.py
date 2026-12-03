@@ -223,6 +223,7 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
         # Resolve task type and AI thresholds from parent project (defaults to OBJECT_DETECTION)
         task_type = "OBJECT_DETECTION"
         conf_threshold = 0.30
+        mask_fineness = 0.001
         proj = None
         if job.project_id:
             proj = db.query(Project).filter(Project.id == job.project_id).first()
@@ -230,11 +231,22 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                 if proj.task_type:
                     task_type = proj.task_type.upper().strip()
                 sam3_cfg = (proj.ai_config or {}).get("sam3", {})
-                if isinstance(sam3_cfg, dict) and sam3_cfg.get("confidence_threshold") is not None:
-                    try:
-                        conf_threshold = float(sam3_cfg["confidence_threshold"])
-                    except (TypeError, ValueError):
-                        pass
+                if isinstance(sam3_cfg, dict):
+                    if sam3_cfg.get("confidence_threshold") is not None:
+                        try:
+                            conf_threshold = float(sam3_cfg["confidence_threshold"])
+                        except (TypeError, ValueError):
+                            pass
+                    if sam3_cfg.get("mask_fineness") is not None:
+                        try:
+                            mask_fineness = max(0.0001, min(0.05, float(sam3_cfg["mask_fineness"])))
+                        except (TypeError, ValueError):
+                            pass
+        if isinstance(getattr(job, "config", None), dict) and job.config.get("mask_fineness") is not None:
+            try:
+                mask_fineness = max(0.0001, min(0.05, float(job.config["mask_fineness"])))
+            except (TypeError, ValueError):
+                pass
 
         seg_tasks = ("SEGMENTATION", "INSTANCE_SEGMENTATION", "SEMANTIC_SEGMENTATION")
 
@@ -526,7 +538,7 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                                         contours, _ = cv2.findContours(m_uint8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                                         if contours:
                                             largest_c = max(contours, key=cv2.contourArea)
-                                            epsilon = 0.005 * cv2.arcLength(largest_c, True)
+                                            epsilon = mask_fineness * cv2.arcLength(largest_c, True)
                                             approx = cv2.approxPolyDP(largest_c, epsilon, True)
                                             if len(approx) >= 3:
                                                 polygon_pts = [[round(float(p[0][0]), 2), round(float(p[0][1]), 2)] for p in approx]

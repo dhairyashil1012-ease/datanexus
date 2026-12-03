@@ -200,6 +200,7 @@ export function ProjectDetailPage() {
   // AI Configuration State
   const [sam3Confidence, setSam3Confidence] = useState(0.5)
   const [sam3MaskThreshold, setSam3MaskThreshold] = useState(0.5)
+  const [sam3MaskFineness, setSam3MaskFineness] = useState(0.001)
   const [vlmEnabled, setVlmEnabled] = useState(false)
   const [vlmPrompt, setVlmPrompt] = useState('')
   const [dedupEnabled, setDedupEnabled] = useState(true)
@@ -270,6 +271,7 @@ export function ProjectDetailPage() {
         const ai = projData.ai_config || {}
         setSam3Confidence(ai.sam3?.confidence_threshold ?? 0.5)
         setSam3MaskThreshold(ai.sam3?.mask_threshold ?? 0.5)
+        setSam3MaskFineness(ai.sam3?.mask_fineness ?? 0.001)
         setVlmEnabled(Boolean(ai.vlm?.enabled))
         setVlmPrompt(ai.vlm?.filter_prompt || `Is this image relevant to ${(projData.target_labels || []).join(', ')}?`)
         setDedupEnabled(ai.dedup?.enabled ?? true)
@@ -461,6 +463,7 @@ export function ProjectDetailPage() {
           enabled: true,
           confidence_threshold: sam3Confidence,
           mask_threshold: sam3MaskThreshold,
+          mask_fineness: sam3MaskFineness,
         },
         vlm: {
           enabled: vlmEnabled,
@@ -1015,6 +1018,47 @@ export function ProjectDetailPage() {
                     />
                     <p className="text-[11px] text-muted-foreground">
                       Probability threshold for polygon contour extraction and mask binarization.
+                    </p>
+                  </div>
+
+                  <div
+                    className="space-y-1 pt-2"
+                    title="Adjust mask fineness: lower=finer, higher=coarser [Default: 0.001]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <Label
+                        htmlFor="sam3-mask-fineness-slider"
+                        className="text-xs"
+                        title="Adjust mask fineness: lower=finer, higher=coarser [Default: 0.001]"
+                      >
+                        Adjust mask fineness: lower=finer, higher=coarser
+                      </Label>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold">{sam3MaskFineness.toFixed(4)}</span>
+                        {Math.abs(sam3MaskFineness - 0.001) > 1e-6 && (
+                          <button
+                            type="button"
+                            onClick={() => setSam3MaskFineness(0.001)}
+                            className="text-[10px] text-primary hover:underline"
+                            title="Reset to default 0.001"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <Input
+                      id="sam3-mask-fineness-slider"
+                      type="range"
+                      min="0.0005"
+                      max="0.0200"
+                      step="0.0005"
+                      value={sam3MaskFineness}
+                      title="Adjust mask fineness: lower=finer, higher=coarser [Default: 0.001]"
+                      onChange={(e) => setSam3MaskFineness(parseFloat(e.target.value))}
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Controls SAM 3 polygon contour simplification. Lower values preserve finer boundary details; higher values produce smoother, coarser contours. Default: 0.001.
                     </p>
                   </div>
                 </div>

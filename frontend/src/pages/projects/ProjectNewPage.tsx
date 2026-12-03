@@ -332,6 +332,7 @@ export function ProjectNewPage() {
             enabled: true,
             confidence_threshold: 0.35,
             mask_threshold: 0.5,
+            mask_fineness: 0.001,
           },
           vlm: {
             enabled: false,

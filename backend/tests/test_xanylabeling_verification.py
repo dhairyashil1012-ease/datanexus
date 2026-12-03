@@ -645,3 +645,113 @@ def test_curation_export_service_labelme_and_xanylabeling(tmp_path: Path):
     report = validate_batch(batch_dir, batch_id="batch_001")
     assert report["status"] == "READY_FOR_VERIFICATION"
     assert report["valid_pairs"] == 1
+
+
+def test_sam3_mask_fineness_controls_polygon_detail(db_session, tmp_path: Path, monkeypatch):
+    """Lower mask_fineness (e.g. 0.0005) yields finer polygons with more points than higher (0.02)."""
+    import cv2
+    from app.curation.db.models.job_source_task import JobSourceTask
+
+    monkeypatch.setattr(db_session, "commit", db_session.flush)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+
+    def _run_with_fineness(fineness_val):
+        ai_cfg = {"sam3": {"enabled": True, "confidence_threshold": 0.35, "mask_threshold": 0.5}}
+        if fineness_val is not None:
+            ai_cfg["sam3"]["mask_fineness"] = fineness_val
+
+        proj = Project(
+            id=uuid.uuid4(),
+            project_code=f"FINE-{uuid.uuid4().hex[:6].upper()}",
+            name=f"fineness_{fineness_val}",
+            task_type="INSTANCE_SEGMENTATION",
+            target_labels=["Car"],
+            ai_config=ai_cfg,
+            target_count=1,
+            status="ACTIVE",
+        )
+        db_session.add(proj)
+        job = Job(
+            id=uuid.uuid4(),
+            name=f"job_fine_{uuid.uuid4().hex[:6]}",
+            query="Car",
+            sources=["web"],
+            status=JobStatus.COMPLETED,
+            project_id=proj.id,
+        )
+        db_session.add(job)
+        jst = JobSourceTask(id=uuid.uuid4(), job_id=job.id, source_type="web")
+        ds = Dataset(
+            project_id=proj.id,
+            name=f"ds_fine_{uuid.uuid4().hex[:6]}",
+            remote_name="local",
+            remote_path=str(tmp_path / "datasets"),
+            catalog_state="SCANNING",
+        )
+        db_session.add_all([jst, ds])
+        db_session.flush()
+
+        asset_id = uuid.uuid4()
+        img_path = _create_image(tmp_path / f"src_{fineness_val}.png", size=(640, 480), fmt="PNG")
+        asset = Asset(
+            id=asset_id,
+            job_id=job.id,
+            job_source_task_id=jst.id,
+            source_type=SourceType.WEB,
+            source_item_id=f"item_{fineness_val}",
+            status=AssetStatus.COMPLETED,
+            nas_path=str(img_path),
+            width=640,
+            height=480,
+            file_format="png",
+            checksum_sha256=uuid.uuid4().hex + uuid.uuid4().hex,
+        )
+        db_session.add(asset)
+        db_session.flush()
+
+        class _CircleSam3:
+            _processor = None
+
+            def infer_concept(self, image_or_state, concept: str, **_kwargs):
+                mask = np.zeros((480, 640), dtype=np.uint8)
+                cv2.circle(mask, (320, 240), 150, 255, -1)
+                return {
+                    "scores": np.array([0.93]),
+                    "boxes": np.array([[170.0, 90.0, 470.0, 390.0]]),
+                    "masks": [mask],
+                    "image_size": (640, 480),
+                    "state": None,
+                }
+
+        local_ds_dir = tmp_path / "datasets"
+        orig_path = Path
+
+        def _path_proxy(*args, **kwargs):
+            p = orig_path(*args, **kwargs)
+            p_str = str(p)
+            if p_str.startswith("/data/datasets"):
+                rel = p_str[len("/data/datasets"):].lstrip("/")
+                return local_ds_dir / rel if rel else local_ds_dir
+            if p_str.startswith("/tmp/nas_annotation_mock/data/datasets"):
+                rel = p_str[len("/tmp/nas_annotation_mock/data/datasets"):].lstrip("/")
+                return (tmp_path / "mock_datasets" / rel) if rel else (tmp_path / "mock_datasets")
+            return p
+
+        with (
+            patch("app.handoff.auto_annotate.SessionLocal", return_value=db_session),
+            patch("app.handoff.auto_annotate.Sam3Verifier", _CircleSam3),
+            patch("app.handoff.auto_annotate.Path") as mock_path_cls,
+        ):
+            mock_path_cls.side_effect = _path_proxy
+            res = run_auto_annotate_pipeline(str(job.id), ds.id)
+
+        assert res["validation_status"] == "READY_FOR_VERIFICATION"
+        written = json.loads((local_ds_dir / ds.name / "images" / f"{asset_id}.json").read_text(encoding="utf-8"))
+        return len(written["shapes"][0]["points"])
+
+    pts_default = _run_with_fineness(None)
+    pts_finer = _run_with_fineness(0.0005)
+    pts_coarser = _run_with_fineness(0.02)
+
+    assert pts_finer >= pts_default > pts_coarser
+    assert pts_coarser >= 3
