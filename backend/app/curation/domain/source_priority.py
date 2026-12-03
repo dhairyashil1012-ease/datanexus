@@ -27,27 +27,52 @@ logger = logging.getLogger(__name__)
 
 CANONICAL_SOURCE_ORDER: list[SourceType] = [
     SourceType.WEB,            # 1
-    SourceType.KAGGLE,         # 2
-    SourceType.ROBOFLOW,       # 3
-    SourceType.COCO,           # 4
-    SourceType.YOUTUBE,        # 5
-    SourceType.DAVIS,          # 6
-    SourceType.VISUAL_GENOME,  # 7
-    SourceType.SUN_RGBD,       # 8
-    SourceType.OPEN_IMAGES,    # 9
-    SourceType.PASCAL_VOC,     # 10
+    SourceType.ROBOFLOW,       # 2
+    SourceType.OPEN_IMAGES,    # 3
+    SourceType.KAGGLE,         # 4
+    SourceType.NAS_SHARE,      # 5
+    SourceType.COCO,           # 6
+    SourceType.PASCAL_VOC,     # 7
+    SourceType.DAVIS,          # 8
+    SourceType.YOUTUBE,        # 9
+    SourceType.VISUAL_GENOME,  # 10
+    SourceType.SUN_RGBD,       # 11
+    SourceType.NUSCENES,       # 12
+    SourceType.KITTI,          # 13
 ]
 
 
-def get_ordered_job_sources(job_sources: list[str | SourceType] | None) -> list[SourceType]:
-    """Returns canonical sources filtered by job configuration, preserving relative order."""
+def get_ordered_job_sources(
+    job_sources: list[str | SourceType] | None,
+    job: Job | None = None,
+    tasks: list[JobSourceTask] | None = None,
+) -> list[SourceType]:
+    """Returns job sources ordered by scenario-aware agentic policy (or canonical order)."""
     if not job_sources:
-        return list(CANONICAL_SOURCE_ORDER)
-    configured_set = {
-        s.value if hasattr(s, "value") else str(s)
-        for s in job_sources
-    }
-    return [s for s in CANONICAL_SOURCE_ORDER if s.value in configured_set]
+        base_sources = list(CANONICAL_SOURCE_ORDER)
+    else:
+        configured_set = {
+            s.value if hasattr(s, "value") else str(s)
+            for s in job_sources
+        }
+        base_sources = [s for s in CANONICAL_SOURCE_ORDER if s.value in configured_set]
+
+    if job is None:
+        return base_sources
+
+    from app.curation.services.agentic_planner import rank_sources_for_scenario
+
+    task_map = {t.source_type: t for t in (tasks or [])}
+    task_type = (job.config or {}).get("task_type", "OBJECT_DETECTION") if getattr(job, "config", None) else "OBJECT_DETECTION"
+    decisions = rank_sources_for_scenario(
+        base_sources,
+        query=getattr(job, "query", "") or "",
+        task_type=str(task_type),
+        target_count=getattr(job, "target_count", None),
+        accepted_count=getattr(job, "accepted_count", None),
+        tasks_by_source=task_map,
+    )
+    return [d.source_type for d in decisions]
 
 
 def is_source_round_complete(task: JobSourceTask | None) -> tuple[bool, str]:
@@ -156,12 +181,25 @@ def evaluate_sequential_execution_plan(
     job: Job,
     tasks: list[JobSourceTask],
 ) -> SequentialExecutionPlan:
-    """Computes the strict single active source, sequence position, and round state."""
-    ordered_sources = get_ordered_job_sources(job.sources)
-    total_count = len(ordered_sources)
+    """Computes the active source, sequence position, and round state using scenario-aware policy."""
+    from app.curation.services.agentic_planner import rank_sources_for_scenario
+
+    base_sources = get_ordered_job_sources(job.sources)
     task_map: dict[str, JobSourceTask] = {
         t.source_type: t for t in tasks
     }
+    task_type = (job.config or {}).get("task_type", "OBJECT_DETECTION") if getattr(job, "config", None) else "OBJECT_DETECTION"
+    decisions = rank_sources_for_scenario(
+        base_sources,
+        query=getattr(job, "query", "") or "",
+        task_type=str(task_type),
+        target_count=getattr(job, "target_count", None),
+        accepted_count=getattr(job, "accepted_count", None),
+        tasks_by_source=task_map,
+    )
+    decision_map = {d.source_type.value: d for d in decisions}
+    ordered_sources = [d.source_type for d in decisions]
+    total_count = len(ordered_sources)
 
     current_round = int(job.config.get("topup_round", 1)) if job.config else 1
     completed_sources: list[str] = []
@@ -179,6 +217,7 @@ def evaluate_sequential_execution_plan(
     for idx, src in enumerate(ordered_sources):
         src_val = src.value
         task = task_map.get(src_val)
+        decision = decision_map.get(src_val)
 
         # Extract counts safely handling uninitialized/None attributes
         discovered = (task.discovered_count or 0) if task else 0
@@ -197,6 +236,15 @@ def evaluate_sequential_execution_plan(
         pct = round((processed / total_inv * 100.0), 1) if total_inv > 0 else (100.0 if task and task.status == JobSourceTaskStatus.COMPLETED else 0.0)
 
         is_done, reason = is_source_round_complete(task)
+        if not is_done and decision and not decision.allowed:
+            # Skip domain-mismatched, cost-gated, or circuit-broken sources unless actively downloading
+            is_downloading = bool(task and task.status == JobSourceTaskStatus.DOWNLOADING)
+            if not is_downloading or decision.circuit_broken:
+                is_done = True
+                reason = decision.reason
+        elif not is_done and decision and decision.allowed:
+            reason = f"{reason} ({decision.reason})"
+
         if job_is_terminal:
             is_done = True
             reason = f"Job {job_status_val}"
@@ -222,7 +270,11 @@ def evaluate_sequential_execution_plan(
             rejected_count=rejected,
             error_count=errors,
             completion_percentage=pct,
-            waiting_reason=reason if not is_done else "Complete for round",
+            waiting_reason=(
+                reason
+                if (not is_done or (decision is not None and not decision.allowed))
+                else "Complete for round"
+            ),
             is_active=(src == active_source and not job_is_terminal),
             is_complete=is_done,
         )

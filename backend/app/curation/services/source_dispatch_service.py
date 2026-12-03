@@ -37,6 +37,9 @@ class SourceDispatchService:
         requested_sources: list[SourceType] | None = None,
         selection_mode: SourceSelectionMode | None = None,
         db: Session | None = None,
+        query: str = "",
+        task_type: str = "OBJECT_DETECTION",
+        target_count: int | None = None,
     ) -> tuple[list[SourceType], SourceSelectionMode]:
         """Resolves and validates sources and selection mode.
 
@@ -101,10 +104,20 @@ class SourceDispatchService:
         if not eligible_pool:
             raise ValueError("No eligible source connectors available for automatic selection")
 
-        selected_list = sorted(eligible_pool, key=lambda x: x.value)
+        from app.curation.services.agentic_planner import rank_sources_for_scenario
+
+        decisions = rank_sources_for_scenario(
+            eligible_pool,
+            query=query,
+            task_type=task_type,
+            target_count=target_count,
+            accepted_count=0,
+        )
+        allowed_ranked = [d.source_type for d in decisions if d.allowed]
+        selected_list = allowed_ranked if allowed_ranked else [d.source_type for d in decisions]
 
         if effective_mode == SourceSelectionMode.RANDOM:
-            # Pick a non-empty random subset (between 2 and all available)
+            # Pick a non-empty random subset biased toward eligible sources
             k = max(1, min(len(selected_list), random.randint(2, max(2, len(selected_list)))))
             selected_list = sorted(random.sample(selected_list, k), key=lambda x: x.value)
 

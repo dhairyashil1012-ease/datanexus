@@ -1363,8 +1363,22 @@ def schedule_eligible_source_tasks(self, job_id: str, max_batch_per_source: int 
                 task_repo.set_status(t.id, JobSourceTaskStatus.PARTIALLY_PROCESSED)
         db.flush()
 
-        # Evaluate canonical priority plan across configured sources
+        # Evaluate scenario-aware agentic priority plan across configured sources
         plan = evaluate_sequential_execution_plan(job, tasks)
+        try:
+            cfg_snapshot = dict(job.config or {})
+            cfg_snapshot["_agentic_plan"] = {
+                "active_source": plan.active_source.value if plan.active_source else None,
+                "reason": plan.waiting_reason,
+                "skipped_or_done": {
+                    k: v.waiting_reason
+                    for k, v in plan.source_stats.items()
+                    if v.is_complete and v.waiting_reason != "Complete for round"
+                },
+            }
+            job.config = cfg_snapshot
+        except Exception:
+            pass
 
         # Check if all sources completed current round
         if plan.all_sources_complete:

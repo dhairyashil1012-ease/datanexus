@@ -120,6 +120,9 @@ class JobService:
             requested_sources=sources,
             selection_mode=source_selection_mode,
             db=self.db,
+            query=query,
+            task_type=str((config or {}).get("task_type", "OBJECT_DETECTION")),
+            target_count=target_count,
         )
         was_auto_sourced = (effective_mode != SourceSelectionMode.MANUAL)
         sources = resolved_sources
