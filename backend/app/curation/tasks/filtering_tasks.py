@@ -623,6 +623,7 @@ def run_deduplication(self, job_id: str):
 
         # Level 1: Fast SHA256 index lookup (intra-job + project-scoped cross-job)
         sha_map: dict[str, Asset] = {}
+        prior_project_assets: list[Asset] = []
         if job.project_id:
             from app.curation.db.models.job import Job
             prior_project_assets = (
@@ -631,7 +632,6 @@ def run_deduplication(self, job_id: str):
                 .filter(
                     Job.project_id == job.project_id,
                     Asset.job_id != job_uuid,
-                    Asset.checksum_sha256.isnot(None),
                     Asset.status.in_([
                         AssetStatus.RELEVANCE_PASSED,
                         AssetStatus.PROMOTED,
@@ -669,19 +669,36 @@ def run_deduplication(self, job_id: str):
                 sha_map[a.checksum_sha256] = a
 
         # Level 3/4/5: Perceptual, Semantic and Structural Verification
+        # Include prior project assets (from earlier jobs in the same project) so
+        # resized/re-encoded repeats across jobs are also caught and marked DUPLICATE.
         from app.curation.filtering.structural_verifier import DuplicateCategory
 
         active_assets = [a for a in assets if a.status != AssetStatus.DUPLICATE]
+        prior_dedup_assets = [
+            pa for pa in prior_project_assets
+            if pa.phash is not None or pa.embedding is not None
+        ]
+        prior_id_set = {str(pa.id) for pa in prior_dedup_assets}
         asset_map = {str(a.id): a for a in active_assets}
-        items = [(str(a.id), a.phash, a.embedding) for a in active_assets]
+        for pa in prior_dedup_assets:
+            asset_map[str(pa.id)] = pa
+
+        items = [(str(pa.id), pa.phash, pa.embedding) for pa in prior_dedup_assets]
+        items.extend((str(a.id), a.phash, a.embedding) for a in active_assets)
 
         groups = cross_dedup.deduplicator.find_duplicate_groups(items)
         for group in groups:
-            canonical_asset = asset_map.get(group.keep_asset_id)
+            group_ids = [group.keep_asset_id, *group.duplicate_asset_ids]
+            # Always prefer an already-accepted prior project asset as canonical
+            prior_in_group = next((gid for gid in group_ids if gid in prior_id_set), None)
+            canonical_id = prior_in_group or group.keep_asset_id
+            canonical_asset = asset_map.get(canonical_id)
             if canonical_asset is None or canonical_asset.status == AssetStatus.DUPLICATE:
                 continue
 
-            for dup_id_str in group.duplicate_asset_ids:
+            for dup_id_str in group_ids:
+                if dup_id_str == canonical_id or dup_id_str in prior_id_set:
+                    continue
                 dup_asset = asset_map.get(dup_id_str)
                 if dup_asset is None or dup_asset.status == AssetStatus.DUPLICATE:
                     continue
@@ -700,10 +717,13 @@ def run_deduplication(self, job_id: str):
                         pass
 
                 if is_confirmed_duplicate:
-                    winner, loser = CanonicalSelector.select_canonical(canonical_asset, dup_asset)
-                    CanonicalSelector.apply_duplicate_relationship(winner, loser)
-                    canonical_asset = winner
-                    delete_asset_files(loser)
+                    if canonical_asset.job_id != job_uuid:
+                        CanonicalSelector.apply_duplicate_relationship(canonical_asset, dup_asset)
+                    else:
+                        winner, loser = CanonicalSelector.select_canonical(canonical_asset, dup_asset)
+                        CanonicalSelector.apply_duplicate_relationship(winner, loser)
+                        canonical_asset = winner
+                        delete_asset_files(loser)
                     duplicate_count += 1
 
         # Commit duplicate status updates first to release locks on the assets table

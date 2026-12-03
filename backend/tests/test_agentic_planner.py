@@ -164,3 +164,208 @@ def test_source_dispatch_auto_mode_uses_scenario_planner():
     assert SourceType.KITTI not in selected
     assert SourceType.SUN_RGBD not in selected
     assert SourceType.COCO not in selected
+
+
+def test_admit_candidate_skips_prior_project_source_item_id(monkeypatch):
+    """Pre-download admission rejects source_item_id already collected in an earlier job of the same project."""
+    import os
+    import uuid
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.db.registry import ensure_mappers_configured
+
+    ensure_mappers_configured()
+
+    from app.curation.db.models.asset import Asset
+    from app.curation.db.models.job import Job
+    from app.curation.db.models.job_source_task import JobSourceTask
+    from app.curation.domain.enums import AssetStatus
+    from app.curation.services import candidate_reservation_service as crs
+    from app.project.models import Project
+
+    db_url = os.environ.get(
+        "TEST_DATABASE_URL",
+        "postgresql+psycopg://postgres:postgres@db:5432/unified_platform",
+    )
+    eng = create_engine(db_url, pool_pre_ping=True)
+    SessionMaker = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    conn = eng.connect()
+    tx = conn.begin()
+    db = SessionMaker(bind=conn)
+    try:
+        proj = Project(
+            id=uuid.uuid4(),
+            project_code=f"DEDUP-{uuid.uuid4().hex[:6].upper()}",
+            name="Cross Job Dedup Project",
+            task_type="OBJECT_DETECTION",
+            target_labels=["Fire"],
+            target_count=500,
+            status="ACTIVE",
+        )
+        db.add(proj)
+        job1 = Job(
+            id=uuid.uuid4(),
+            project_id=proj.id,
+            name="Prior 200 Job",
+            query="Fire",
+            sources=["web"],
+            status=JobStatus.COMPLETED,
+            target_count=200,
+        )
+        job2 = Job(
+            id=uuid.uuid4(),
+            project_id=proj.id,
+            name="New 500 Job",
+            query="Fire",
+            sources=["web"],
+            status=JobStatus.RUNNING,
+            target_count=500,
+        )
+        db.add_all([job1, job2])
+        db.flush()
+
+        jst1 = JobSourceTask(id=uuid.uuid4(), job_id=job1.id, source_type="web")
+        jst2 = JobSourceTask(id=uuid.uuid4(), job_id=job2.id, source_type="web")
+        db.add_all([jst1, jst2])
+        db.flush()
+
+        prior_asset = Asset(
+            id=uuid.uuid4(),
+            job_id=job1.id,
+            job_source_task_id=jst1.id,
+            source_type=SourceType.WEB,
+            source_item_id="web_img_001",
+            status=AssetStatus.COMPLETED,
+            checksum_sha256="a" * 64,
+        )
+        db.add(prior_asset)
+        db.flush()
+
+        @contextmanager
+        def _fake_scope():
+            yield db
+
+        monkeypatch.setattr(crs, "session_scope", _fake_scope)
+        res = crs.admit_candidate_for_task(jst2.id, "web", "web_img_001")
+        assert res.status == crs.CandidateAdmissionStatus.DUPLICATE
+    finally:
+        db.close()
+        tx.rollback()
+        conn.close()
+
+
+def test_cross_job_phash_deduplication_marks_resized_repeat_as_duplicate(monkeypatch):
+    """run_deduplication catches resized/re-encoded repeats across jobs in the same project via phash."""
+    import os
+    import uuid
+    from contextlib import contextmanager
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.db.registry import ensure_mappers_configured
+
+    ensure_mappers_configured()
+
+    from app.curation.db.models.asset import Asset
+    from app.curation.db.models.job import Job
+    from app.curation.db.models.job_source_task import JobSourceTask
+    from app.curation.domain.enums import AssetStatus
+    from app.curation.tasks import filtering_tasks as ft
+    from app.project.models import Project
+
+    db_url = os.environ.get(
+        "TEST_DATABASE_URL",
+        "postgresql+psycopg://postgres:postgres@db:5432/unified_platform",
+    )
+    eng = create_engine(db_url, pool_pre_ping=True)
+    SessionMaker = sessionmaker(autocommit=False, autoflush=False, bind=eng)
+    conn = eng.connect()
+    tx = conn.begin()
+    db = SessionMaker(bind=conn)
+    try:
+        monkeypatch.setattr(db, "commit", db.flush)
+
+        proj = Project(
+            id=uuid.uuid4(),
+            project_code=f"PHASH-{uuid.uuid4().hex[:6].upper()}",
+            name="Cross Job Phash Project",
+            task_type="OBJECT_DETECTION",
+            target_labels=["Fire"],
+            target_count=500,
+            status="ACTIVE",
+        )
+        db.add(proj)
+        job1 = Job(
+            id=uuid.uuid4(),
+            project_id=proj.id,
+            name="Prior 200 Job",
+            query="Fire",
+            sources=["web"],
+            status=JobStatus.COMPLETED,
+            target_count=200,
+        )
+        job2 = Job(
+            id=uuid.uuid4(),
+            project_id=proj.id,
+            name="New 500 Job",
+            query="Fire",
+            sources=["roboflow"],
+            status=JobStatus.RUNNING,
+            target_count=500,
+        )
+        db.add_all([job1, job2])
+        db.flush()
+
+        jst1 = JobSourceTask(id=uuid.uuid4(), job_id=job1.id, source_type="web")
+        jst2 = JobSourceTask(id=uuid.uuid4(), job_id=job2.id, source_type="roboflow")
+        db.add_all([jst1, jst2])
+        db.flush()
+
+        # Same phash, completely different SHA-256 (e.g. resized or re-encoded image)
+        prior_asset = Asset(
+            id=uuid.uuid4(),
+            job_id=job1.id,
+            job_source_task_id=jst1.id,
+            source_type=SourceType.WEB,
+            source_item_id="web_001",
+            status=AssetStatus.COMPLETED,
+            checksum_sha256="1" * 64,
+            phash="ffffffff00000000",
+        )
+        new_repeat = Asset(
+            id=uuid.uuid4(),
+            job_id=job2.id,
+            job_source_task_id=jst2.id,
+            source_type=SourceType.ROBOFLOW,
+            source_item_id="rf_999",
+            status=AssetStatus.PROMOTED,
+            checksum_sha256="2" * 64,
+            phash="ffffffff00000000",
+        )
+        db.add_all([prior_asset, new_repeat])
+        db.flush()
+
+        @contextmanager
+        def _fake_scope():
+            yield db
+
+        class _NoopRedis:
+            def delete(self, *args, **kwargs):
+                pass
+            def publish(self, *args, **kwargs):
+                pass
+
+        monkeypatch.setattr(ft, "session_scope", _fake_scope)
+        monkeypatch.setattr(ft, "get_redis", lambda: _NoopRedis())
+        monkeypatch.setattr(ft, "ProgressPublisher", lambda *_a, **_kw: _NoopRedis())
+        monkeypatch.setattr("app.curation.tasks.batch_orchestration.process_active_batch.delay", lambda *_a, **_kw: None)
+
+        ft.run_deduplication.run(str(job2.id))
+        db.refresh(prior_asset)
+        db.refresh(new_repeat)
+        assert prior_asset.status == AssetStatus.COMPLETED
+        assert new_repeat.status == AssetStatus.DUPLICATE
+    finally:
+        db.close()
+        tx.rollback()
+        conn.close()

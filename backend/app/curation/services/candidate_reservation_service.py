@@ -238,6 +238,25 @@ def admit_candidate_for_task(
 
                 # Enforce global target count stop: reject new admissions if buffered target already reached
                 job = db.get(Job, task.job_id)
+                if job and job.project_id:
+                    from app.curation.db.models.asset import Asset
+                    from app.curation.domain.enums import AssetStatus
+
+                    prior_project_dup = db.execute(
+                        select(Asset.id)
+                        .join(Job, Job.id == Asset.job_id)
+                        .where(
+                            Job.project_id == job.project_id,
+                            Asset.job_id != job.id,
+                            Asset.source_type == source_value,
+                            Asset.source_item_id.in_([source_item_id, item_key]),
+                            Asset.status != AssetStatus.DUPLICATE,
+                        )
+                        .limit(1)
+                    ).scalar_one_or_none()
+                    if prior_project_dup is not None:
+                        return CandidateAdmission(CandidateAdmissionStatus.DUPLICATE)
+
                 if job and job.target_count is not None:
                     from app.core.config import resolve_overfetch_buffer
                     buffer = resolve_overfetch_buffer(job.config)
