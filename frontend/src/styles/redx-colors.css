@@ -1,0 +1,94 @@
+:root{
+  /* ---------- primitives (do not use directly in components) ---------- */
+  --rx-primary-0:#E6F0FA; --rx-primary-100:#B0D1EF; --rx-primary-300:#549BDD; --rx-primary-500:#006ACC; --rx-primary-700:#004B91; --rx-primary-900:#003A70; --rx-primary-1000:#002D56;
+  --rx-red-0:#FCE8EC; --rx-red-100:#F5B9C4; --rx-red-300:#EA6780; --rx-red-500:#DF1C41; --rx-red-700:#9E142E; --rx-red-900:#7B0F24; --rx-red-1000:#5E0C1B;
+  --rx-green-0:#DFFCF0; --rx-green-100:#BAF3DB; --rx-green-300:#7EE2B8; --rx-green-500:#22A06B; --rx-green-700:#216E4E; --rx-green-900:#164B35; --rx-green-1000:#143C2B;
+  --rx-yellow-0:#FEF7EC; --rx-yellow-100:#FBE6C4; --rx-yellow-300:#F6C97F; --rx-yellow-500:#F2AE40; --rx-yellow-700:#AC7C2D; --rx-yellow-900:#856023; --rx-yellow-1000:#66491B;
+  --rx-orange-0:#FFEDE7; --rx-orange-100:#FFC8B5; --rx-orange-300:#FE875E; --rx-orange-500:#FE4C0F; --rx-orange-700:#B4360B; --rx-orange-900:#8C2A08; --rx-orange-1000:#6B2006;
+  --rx-purple-0:#F6EEFF; --rx-purple-100:#E2CCFF; --rx-purple-300:#C190FF; --rx-purple-500:#A259FF; --rx-purple-700:#733FB5; --rx-purple-900:#59318C; --rx-purple-1000:#44256B;
+  --rx-pink-0:#FFEEF8; --rx-pink-100:#FECAEA; --rx-pink-300:#FD8CD2; --rx-pink-500:#FC54BC; --rx-pink-700:#B33C85; --rx-pink-900:#8B2E67; --rx-pink-1000:#6A234F;
+  --rx-n-0:#FFFFFF; --rx-n-100:#F6F8FA; --rx-n-200:#E2E4E9; --rx-n-300:#CDD0D5; --rx-n-400:#868C98; --rx-n-500:#525866; --rx-n-600:#31353F; --rx-n-700:#20232D; --rx-n-900:#0A0D14;
+  --rx-dn-0:#161A1D; --rx-dn-100:#1D2125; --rx-dn-200:#22272B; --rx-dn-250:#282E33; --rx-dn-300:#2C333A; --rx-dn-400:#454F59; --rx-dn-500:#596773; --rx-dn-600:#738496; --rx-dn-700:#8C9BAB; --rx-dn-900:#B6C2CF;
+  --rx-alpha-400:#5258664F; --rx-alpha-500:#5258667D; --rx-alpha-600:#525866D1;
+
+  /* ---------- semantic: LIGHT ---------- */
+  --rx-bg-sunken:var(--rx-n-100); --rx-bg-surface:var(--rx-n-0); --rx-bg-raised:var(--rx-n-0); --rx-bg-invert:var(--rx-dn-100);
+  --rx-bg-disabled:var(--rx-alpha-400);
+  --rx-bg-grey-100:var(--rx-n-100); --rx-bg-grey-200:var(--rx-n-200); --rx-bg-grey-300:var(--rx-n-300); --rx-bg-grey-400:var(--rx-n-400);
+  --rx-bg-grey-500:var(--rx-n-500); --rx-bg-grey-600:var(--rx-n-600); --rx-bg-grey-700:var(--rx-n-700); --rx-bg-grey-900:var(--rx-dn-0);
+
+  --rx-txt-default:var(--rx-n-900); --rx-txt-subtle:var(--rx-n-600); --rx-txt-subtler:var(--rx-n-500); --rx-txt-subtlest:var(--rx-n-400);
+  --rx-txt-disabled:var(--rx-alpha-500); --rx-txt-invert:var(--rx-dn-0); --rx-txt-on-invert:var(--rx-n-0); --rx-txt-button-invert:#FFFFFF;
+  --rx-txt-primary:var(--rx-primary-500); --rx-txt-primary-dark:var(--rx-primary-700);
+  --rx-txt-red:var(--rx-red-500);         --rx-txt-red-dark:var(--rx-red-700);
+  --rx-txt-green:var(--rx-green-500);     --rx-txt-green-dark:var(--rx-green-700);
+  --rx-txt-yellow:var(--rx-yellow-500);   --rx-txt-yellow-dark:var(--rx-yellow-700);
+  --rx-txt-purple:var(--rx-purple-500);   --rx-txt-purple-dark:var(--rx-purple-700);
+  --rx-txt-orange-dark:var(--rx-orange-700); --rx-txt-pink-dark:var(--rx-pink-700);
+
+  --rx-border-subtlest:var(--rx-n-200); --rx-border-subtle:var(--rx-n-300); --rx-border-default:var(--rx-n-400);
+  --rx-border-disabled:var(--rx-alpha-500); --rx-border-invert:var(--rx-dn-0);
+  --rx-border-primary:var(--rx-primary-500); --rx-border-red:var(--rx-red-500); --rx-border-green:var(--rx-green-500);
+  --rx-border-yellow:var(--rx-yellow-500); --rx-border-purple:var(--rx-purple-500); --rx-border-orange:var(--rx-orange-500); --rx-border-pink:var(--rx-pink-500);
+
+  --rx-icon-disabled:var(--rx-alpha-500); --rx-icon-on-invert:var(--rx-n-0);
+
+  --rx-bg-primary-lightest:var(--rx-primary-0); --rx-bg-primary-lighter:var(--rx-primary-100); --rx-bg-primary-light:var(--rx-primary-300);
+  --rx-bg-primary:var(--rx-primary-500); --rx-bg-primary-dark:var(--rx-primary-700); --rx-bg-primary-darker:var(--rx-primary-900);
+  --rx-bg-red-lightest:var(--rx-red-0); --rx-bg-red-lighter:var(--rx-red-100); --rx-bg-red-light:var(--rx-red-300);
+  --rx-bg-red:var(--rx-red-500); --rx-bg-red-dark:var(--rx-red-700); --rx-bg-red-darker:var(--rx-red-900);
+  --rx-bg-green-lightest:var(--rx-green-0); --rx-bg-green-lighter:var(--rx-green-100); --rx-bg-green-light:var(--rx-green-300);
+  --rx-bg-green:var(--rx-green-500); --rx-bg-green-dark:var(--rx-green-700); --rx-bg-green-darker:var(--rx-green-900);
+  --rx-bg-yellow-lightest:var(--rx-yellow-0); --rx-bg-yellow-lighter:var(--rx-yellow-100); --rx-bg-yellow-light:var(--rx-yellow-300);
+  --rx-bg-yellow:var(--rx-yellow-500); --rx-bg-yellow-dark:var(--rx-yellow-700); --rx-bg-yellow-darker:var(--rx-yellow-900);
+  --rx-bg-orange-lightest:var(--rx-orange-0); --rx-bg-orange-lighter:var(--rx-orange-100); --rx-bg-orange-light:var(--rx-orange-300);
+  --rx-bg-orange:var(--rx-orange-500); --rx-bg-orange-dark:var(--rx-orange-700); --rx-bg-orange-darker:var(--rx-orange-900);
+  --rx-bg-purple-lightest:var(--rx-purple-0); --rx-bg-purple-lighter:var(--rx-purple-100); --rx-bg-purple-light:var(--rx-purple-300);
+  --rx-bg-purple:var(--rx-purple-500); --rx-bg-purple-dark:var(--rx-purple-700); --rx-bg-purple-darker:var(--rx-purple-900);
+  --rx-bg-pink-lightest:var(--rx-pink-0); --rx-bg-pink-lighter:var(--rx-pink-100); --rx-bg-pink-light:var(--rx-pink-300);
+  --rx-bg-pink:var(--rx-pink-500); --rx-bg-pink-dark:var(--rx-pink-700); --rx-bg-pink-darker:var(--rx-pink-900);
+
+  --rx-overlay-hover:#FFFFFF1F; --rx-overlay-pressed:#0000000A; --rx-inner-glow:#FFFFFF40;
+  --rx-ring-primary:#006ACC33; --rx-ring-secondary:#00000033; --rx-ring-red:#9E142E33; --rx-ring-green:#38C79380;
+  --rx-ring-yellow:#B3772633; --rx-ring-purple:#4E2DAD33; --rx-ring-orange:#FE4C0F33; --rx-ring-pink:#FC54BC33;
+  --rx-backdrop:rgba(10,13,20,.45);
+  --rx-logo-redx:#DF1C41;
+  color-scheme: light;
+}
+
+/* ---------- semantic: DARK ---------- */
+[data-theme="dark"]{
+  --rx-bg-sunken:var(--rx-dn-0); --rx-bg-surface:var(--rx-dn-100); --rx-bg-raised:var(--rx-dn-200); --rx-bg-invert:var(--rx-n-0);
+  --rx-bg-grey-100:var(--rx-dn-200); --rx-bg-grey-200:var(--rx-dn-250); --rx-bg-grey-300:var(--rx-dn-300); --rx-bg-grey-400:var(--rx-dn-400);
+  --rx-bg-grey-500:var(--rx-dn-500); --rx-bg-grey-600:var(--rx-dn-600); --rx-bg-grey-700:var(--rx-dn-700); --rx-bg-grey-900:var(--rx-n-0);
+
+  --rx-txt-default:var(--rx-dn-900); --rx-txt-subtle:var(--rx-dn-700); --rx-txt-subtler:var(--rx-dn-600); --rx-txt-subtlest:var(--rx-dn-500);
+  --rx-txt-invert:var(--rx-n-0); --rx-txt-on-invert:var(--rx-dn-0);
+  --rx-txt-primary-dark:var(--rx-primary-300); --rx-txt-red-dark:var(--rx-red-300); --rx-txt-green-dark:var(--rx-green-300);
+  --rx-txt-yellow-dark:var(--rx-yellow-300); --rx-txt-purple-dark:var(--rx-purple-300);
+  --rx-txt-orange-dark:var(--rx-orange-300); --rx-txt-pink-dark:var(--rx-pink-300);
+
+  --rx-border-subtlest:var(--rx-dn-250); --rx-border-subtle:var(--rx-dn-300); --rx-border-default:var(--rx-dn-400); --rx-border-invert:var(--rx-n-0);
+  --rx-icon-disabled:var(--rx-alpha-600); --rx-icon-on-invert:var(--rx-dn-100);
+
+  --rx-bg-primary-lightest:var(--rx-primary-1000); --rx-bg-primary-lighter:var(--rx-primary-900); --rx-bg-primary-light:var(--rx-primary-700);
+  --rx-bg-primary-dark:var(--rx-primary-300); --rx-bg-primary-darker:var(--rx-primary-100);
+  --rx-bg-red-lightest:var(--rx-red-1000); --rx-bg-red-lighter:var(--rx-red-900); --rx-bg-red-light:var(--rx-red-700);
+  --rx-bg-red-dark:var(--rx-red-300); --rx-bg-red-darker:var(--rx-red-100);
+  --rx-bg-green-lightest:var(--rx-green-1000); --rx-bg-green-lighter:var(--rx-green-900); --rx-bg-green-light:var(--rx-green-700);
+  --rx-bg-green-dark:var(--rx-green-300); --rx-bg-green-darker:var(--rx-green-100);
+  --rx-bg-yellow-lightest:var(--rx-yellow-1000); --rx-bg-yellow-lighter:var(--rx-yellow-900); --rx-bg-yellow-light:var(--rx-yellow-700);
+  --rx-bg-yellow-dark:var(--rx-yellow-300); --rx-bg-yellow-darker:var(--rx-yellow-100);
+  --rx-bg-orange-lightest:var(--rx-orange-1000); --rx-bg-orange-lighter:var(--rx-orange-900); --rx-bg-orange-light:var(--rx-orange-700);
+  --rx-bg-orange-dark:var(--rx-orange-300); --rx-bg-orange-darker:var(--rx-orange-100);
+  --rx-bg-purple-lightest:var(--rx-purple-1000); --rx-bg-purple-lighter:var(--rx-purple-900); --rx-bg-purple-light:var(--rx-purple-700);
+  --rx-bg-purple-dark:var(--rx-purple-300); --rx-bg-purple-darker:var(--rx-purple-100);
+  --rx-bg-pink-lightest:var(--rx-pink-1000); --rx-bg-pink-lighter:var(--rx-pink-900); --rx-bg-pink-light:var(--rx-pink-700);
+  --rx-bg-pink-dark:var(--rx-pink-300); --rx-bg-pink-darker:var(--rx-pink-100);
+
+  --rx-overlay-hover:#00000057; --rx-overlay-pressed:#FFFFFF0A; --rx-inner-glow:#00000026;
+  --rx-ring-primary:#006ACC66; --rx-ring-secondary:#FFFFFF33; --rx-ring-red:#9E142E99; --rx-ring-green:#2D9F7566;
+  --rx-ring-yellow:#B3772666; --rx-ring-purple:#4E2DAD99;
+  --rx-backdrop:rgba(0,0,0,.75);
+  color-scheme: dark;
+}

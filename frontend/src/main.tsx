@@ -7,7 +7,11 @@ import { queryClient } from '@/lib/queryClient'
 import { AuthProvider } from '@/lib/auth'
 import { router } from '@/router'
 import { Toaster } from '@/components/ui/sonner'
+import { initTheme } from '@/theme/redxColors'
+import './styles/redx-colors.css'
 import './index.css'
+
+initTheme()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

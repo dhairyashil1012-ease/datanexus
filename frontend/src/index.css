@@ -1,59 +1,40 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
 
 :root {
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --success: oklch(0.6 0.14 155);
-  --success-foreground: oklch(0.985 0 0);
-  --warning: oklch(0.75 0.15 75);
-  --warning-foreground: oklch(0.145 0 0);
-}
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0 0);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --success: oklch(0.65 0.14 155);
-  --success-foreground: oklch(0.145 0 0);
-  --warning: oklch(0.8 0.15 75);
-  --warning-foreground: oklch(0.145 0 0);
+  /* Map shadcn/ui semantic variables to REDX semantic color tokens */
+  --background: var(--rx-bg-sunken);
+  --foreground: var(--rx-txt-default);
+  --card: var(--rx-bg-raised);
+  --card-foreground: var(--rx-txt-default);
+  --popover: var(--rx-bg-raised);
+  --popover-foreground: var(--rx-txt-default);
+  --primary: var(--rx-bg-primary);
+  --primary-foreground: var(--rx-txt-button-invert);
+  --secondary: var(--rx-bg-grey-100);
+  --secondary-foreground: var(--rx-txt-default);
+  --muted: var(--rx-bg-grey-100);
+  --muted-foreground: var(--rx-txt-subtler);
+  --accent: var(--rx-bg-grey-100);
+  --accent-foreground: var(--rx-txt-default);
+  --destructive: var(--rx-bg-red);
+  --destructive-foreground: var(--rx-txt-button-invert);
+  --border: var(--rx-border-subtlest);
+  --input: var(--rx-border-subtlest);
+  --ring: var(--rx-border-primary);
+  --success: var(--rx-bg-green);
+  --success-foreground: var(--rx-txt-button-invert);
+  --warning: var(--rx-bg-yellow);
+  --warning-foreground: var(--rx-txt-default);
+  --chart-1: var(--rx-bg-primary);
+  --chart-2: var(--rx-bg-green);
+  --chart-3: var(--rx-bg-yellow);
+  --chart-4: var(--rx-bg-purple);
+  --chart-5: var(--rx-bg-orange);
 }
 
 @theme inline {
@@ -80,6 +61,108 @@
   --color-success-foreground: var(--success-foreground);
   --color-warning: var(--warning);
   --color-warning-foreground: var(--warning-foreground);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  /* REDX surface, text, border, and hue utility tokens */
+  --color-bg-sunken: var(--rx-bg-sunken);
+  --color-bg-surface: var(--rx-bg-surface);
+  --color-bg-raised: var(--rx-bg-raised);
+  --color-bg-invert: var(--rx-bg-invert);
+  --color-bg-disabled: var(--rx-bg-disabled);
+  --color-bg-grey-100: var(--rx-bg-grey-100);
+  --color-bg-grey-200: var(--rx-bg-grey-200);
+  --color-bg-grey-300: var(--rx-bg-grey-300);
+  --color-bg-grey-400: var(--rx-bg-grey-400);
+
+  --color-txt: var(--rx-txt-default);
+  --color-txt-subtle: var(--rx-txt-subtle);
+  --color-txt-subtler: var(--rx-txt-subtler);
+  --color-txt-subtlest: var(--rx-txt-subtlest);
+  --color-txt-disabled: var(--rx-txt-disabled);
+  --color-txt-invert: var(--rx-txt-invert);
+  --color-txt-on-invert: var(--rx-txt-on-invert);
+  --color-txt-button-invert: var(--rx-txt-button-invert);
+
+  --color-line-subtlest: var(--rx-border-subtlest);
+  --color-line-subtle: var(--rx-border-subtle);
+  --color-line: var(--rx-border-default);
+  --color-line-disabled: var(--rx-border-disabled);
+  --color-line-invert: var(--rx-border-invert);
+  --color-line-primary: var(--rx-border-primary);
+  --color-line-red: var(--rx-border-red);
+  --color-line-green: var(--rx-border-green);
+  --color-line-yellow: var(--rx-border-yellow);
+  --color-line-orange: var(--rx-border-orange);
+  --color-line-purple: var(--rx-border-purple);
+  --color-line-pink: var(--rx-border-pink);
+
+  --color-primary-lightest: var(--rx-bg-primary-lightest);
+  --color-primary-lighter: var(--rx-bg-primary-lighter);
+  --color-primary-light: var(--rx-bg-primary-light);
+  --color-primary-dark: var(--rx-bg-primary-dark);
+  --color-primary-darker: var(--rx-bg-primary-darker);
+  --color-primary-text: var(--rx-txt-primary-dark);
+
+  --color-red-lightest: var(--rx-bg-red-lightest);
+  --color-red-lighter: var(--rx-bg-red-lighter);
+  --color-red-light: var(--rx-bg-red-light);
+  --color-red: var(--rx-bg-red);
+  --color-red-dark: var(--rx-bg-red-dark);
+  --color-red-darker: var(--rx-bg-red-darker);
+  --color-red-text: var(--rx-txt-red-dark);
+
+  --color-green-lightest: var(--rx-bg-green-lightest);
+  --color-green-lighter: var(--rx-bg-green-lighter);
+  --color-green-light: var(--rx-bg-green-light);
+  --color-green: var(--rx-bg-green);
+  --color-green-dark: var(--rx-bg-green-dark);
+  --color-green-darker: var(--rx-bg-green-darker);
+  --color-green-text: var(--rx-txt-green-dark);
+
+  --color-yellow-lightest: var(--rx-bg-yellow-lightest);
+  --color-yellow-lighter: var(--rx-bg-yellow-lighter);
+  --color-yellow-light: var(--rx-bg-yellow-light);
+  --color-yellow: var(--rx-bg-yellow);
+  --color-yellow-dark: var(--rx-bg-yellow-dark);
+  --color-yellow-darker: var(--rx-bg-yellow-darker);
+  --color-yellow-text: var(--rx-txt-yellow-dark);
+
+  --color-orange-lightest: var(--rx-bg-orange-lightest);
+  --color-orange-lighter: var(--rx-bg-orange-lighter);
+  --color-orange-light: var(--rx-bg-orange-light);
+  --color-orange: var(--rx-bg-orange);
+  --color-orange-dark: var(--rx-bg-orange-dark);
+  --color-orange-darker: var(--rx-bg-orange-darker);
+  --color-orange-text: var(--rx-txt-orange-dark);
+
+  --color-purple-lightest: var(--rx-bg-purple-lightest);
+  --color-purple-lighter: var(--rx-bg-purple-lighter);
+  --color-purple-light: var(--rx-bg-purple-light);
+  --color-purple: var(--rx-bg-purple);
+  --color-purple-dark: var(--rx-bg-purple-dark);
+  --color-purple-darker: var(--rx-bg-purple-darker);
+  --color-purple-text: var(--rx-txt-purple-dark);
+
+  --color-pink-lightest: var(--rx-bg-pink-lightest);
+  --color-pink-lighter: var(--rx-bg-pink-lighter);
+  --color-pink-light: var(--rx-bg-pink-light);
+  --color-pink: var(--rx-bg-pink);
+  --color-pink-dark: var(--rx-bg-pink-dark);
+  --color-pink-darker: var(--rx-bg-pink-darker);
+  --color-pink-text: var(--rx-txt-pink-dark);
+
+  --color-ring-primary: var(--rx-ring-primary);
+  --color-ring-secondary: var(--rx-ring-secondary);
+  --color-ring-red: var(--rx-ring-red);
+  --color-ring-green: var(--rx-ring-green);
+  --color-ring-yellow: var(--rx-ring-yellow);
+  --color-ring-purple: var(--rx-ring-purple);
+  --color-backdrop: var(--rx-backdrop);
+
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -88,11 +171,11 @@
 
 @layer base {
   * {
-    @apply border-border outline-ring/50;
+    @apply border-line-subtlest outline-ring-primary;
   }
   html,
   body {
-    @apply bg-background text-foreground;
+    @apply bg-bg-sunken text-txt;
     width: 100%;
     max-width: 100%;
     overflow-x: hidden;
