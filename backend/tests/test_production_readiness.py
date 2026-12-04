@@ -72,6 +72,9 @@ def _cleanup_users_and_projects(usernames: list[str], project_ids: list[uuid.UUI
                 db.query(Device).filter(Device.user_id == u.id).delete(synchronize_session=False)
                 db.delete(u)
         for pid in (project_ids or []):
+            jobs = db.query(Job).filter(Job.project_id == pid).all()
+            for j in jobs:
+                db.delete(j)
             p = db.query(Project).filter(Project.id == pid).first()
             if p:
                 db.delete(p)
