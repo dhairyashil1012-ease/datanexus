@@ -5,11 +5,12 @@ import secrets
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.auth.models import User, Device
-from app.annotation.models import AuditEvent, Assignment
+from app.annotation.models import AuditEvent, Assignment, BackgroundDeclaration
 from app.auth.schemas import (
     UserCreate,
     UserUpdate,
@@ -135,8 +136,17 @@ def delete_user(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own account")
 
     username = target.username
-    db.delete(target)
     try:
+        # Detach nullable audit/approval references and remove user-owned devices before deletion
+        db.query(AuditEvent).filter(AuditEvent.user_id == user_id).update(
+            {AuditEvent.user_id: None}, synchronize_session=False
+        )
+        db.query(BackgroundDeclaration).filter(BackgroundDeclaration.approved_by == user_id).update(
+            {BackgroundDeclaration.approved_by: None}, synchronize_session=False
+        )
+        db.query(Device).filter(Device.user_id == user_id).delete(synchronize_session=False)
+
+        db.delete(target)
         audit = AuditEvent(
             user_id=current_user.id,
             action="USER_DELETED",
@@ -146,8 +156,12 @@ def delete_user(
         )
         db.add(audit)
         db.commit()
-    except Exception:
-        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"User '{username}' has linked assignments or annotation submissions and cannot be deleted; deactivate the account instead.",
+        )
 
     return {"status": "ok", "message": f"User '{username}' deleted successfully"}
 
