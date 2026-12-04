@@ -35,6 +35,12 @@ from app.curation.tasks.registry import (
 )
 
 
+def _ensure_discovery_tasks_loaded() -> None:
+    """Ensure discovery task registry is populated in API processes too."""
+    if not _SOURCE_DISCOVERY_TASKS:
+        import app.curation.tasks.discovery_tasks  # noqa: F401
+
+
 # Sources that only run when a job names them. The NAS share is the user's own
 # library: pulling it into every auto-sourced job (which also fans out to every
 # public dataset) would mix private images into results nobody asked to include.
@@ -209,6 +215,7 @@ class JobService:
 
         # Strict Sequential Source Processing:
         # Only the first active source in canonical priority order receives initial discovery!
+        _ensure_discovery_tasks_loaded()
         from app.curation.domain.source_priority import evaluate_sequential_execution_plan
         plan = evaluate_sequential_execution_plan(job, self.task_repo.list_for_job(job_id))
         dispatched_any = False
@@ -255,6 +262,7 @@ class JobService:
         self.cancellation.clear_paused(str(job_id))
         self.db.flush()
 
+        _ensure_discovery_tasks_loaded()
         from app.curation.domain.source_priority import evaluate_sequential_execution_plan
         plan = evaluate_sequential_execution_plan(job, self.task_repo.list_for_job(job_id))
         if plan.active_source is not None:
@@ -298,6 +306,7 @@ class JobService:
         job.config = {k: v for k, v in (job.config or {}).items() if k != "_topup"}
         self.db.flush()
 
+        _ensure_discovery_tasks_loaded()
         allowed_sources = set(job.sources or [])
         for task in self.task_repo.list_for_job(job_id):
             if task.status not in JOB_SOURCE_TASK_TERMINAL_STATUSES:

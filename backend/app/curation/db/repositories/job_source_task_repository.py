@@ -28,10 +28,11 @@ class JobSourceTaskRepository:
         return self.db.get(JobSourceTask, task_id)
 
     def get_for_job_and_source(
-        self, job_id: uuid.UUID, source_type: SourceType
+        self, job_id: uuid.UUID, source_type: SourceType | str
     ) -> JobSourceTask | None:
+        src_val = source_type.value if hasattr(source_type, "value") else str(source_type)
         stmt = select(JobSourceTask).where(
-            JobSourceTask.job_id == job_id, JobSourceTask.source_type == source_type
+            JobSourceTask.job_id == job_id, JobSourceTask.source_type == src_val
         )
         return self.db.execute(stmt).scalar_one_or_none()
 
