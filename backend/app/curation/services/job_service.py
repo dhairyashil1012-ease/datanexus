@@ -224,6 +224,14 @@ class JobService:
             active_src = plan.active_source
             task = self.task_repo.get_for_job_and_source(job_id, active_src)
             task_path = _SOURCE_DISCOVERY_TASKS.get(active_src)
+            if task is None and task_path is not None:
+                task = JobSourceTask(
+                    id=uuid.uuid4(),
+                    job_id=job_id,
+                    source_type=active_src.value,
+                )
+                self.task_repo.create(task)
+                self.db.flush()
             if task_path is None and task is not None:
                 self.task_repo.set_status(
                     task.id,
@@ -268,6 +276,16 @@ class JobService:
         if plan.active_source is not None:
             active_src = plan.active_source
             task = self.task_repo.get_for_job_and_source(job_id, active_src)
+            if task is None:
+                task_path = _SOURCE_DISCOVERY_TASKS.get(active_src)
+                if task_path is not None:
+                    task = JobSourceTask(
+                        id=uuid.uuid4(),
+                        job_id=job_id,
+                        source_type=active_src.value,
+                    )
+                    self.task_repo.create(task)
+                    self.db.flush()
             if task is not None and task.status not in JOB_SOURCE_TASK_TERMINAL_STATUSES:
                 if not _resume_pending_items(active_src, str(job_id), str(task.id), task.checkpoint):
                     task_path = _SOURCE_DISCOVERY_TASKS.get(active_src)
