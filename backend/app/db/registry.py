@@ -24,6 +24,7 @@ def ensure_mappers_configured() -> None:
     import app.curation.db.models.job_source_task  # noqa: F401
     import app.curation.db.models  # noqa: F401
     import app.annotation.models  # noqa: F401
+    import app.handoff.models  # noqa: F401
     import app.project.models  # noqa: F401
 
     try:

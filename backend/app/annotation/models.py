@@ -211,7 +211,7 @@ class BackgroundDeclaration(Base):
     annotator_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("annotation.users.id", ondelete="RESTRICT"), nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     approval_state: Mapped[str] = mapped_column(String(32), default="PENDING_APPROVAL", nullable=False)  # PENDING_APPROVAL, APPROVED, REJECTED
-    approved_by: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("annotation.users.id"), nullable=True)
+    approved_by: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("annotation.users.id", ondelete="SET NULL"), nullable=True)
     approved_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -248,7 +248,7 @@ class AuditEvent(Base):
     __table_args__ = {"schema": "annotation"}
 
     id: Mapped[int] = mapped_column(PK_TYPE, primary_key=True, autoincrement=True)
-    user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("annotation.users.id"), nullable=True)
+    user_id: Mapped[Optional[int]] = mapped_column(BigInteger, ForeignKey("annotation.users.id", ondelete="SET NULL"), nullable=True)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_type: Mapped[str] = mapped_column(String(64), nullable=False)
     resource_id: Mapped[str] = mapped_column(String(64), nullable=False)

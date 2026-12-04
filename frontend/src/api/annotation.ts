@@ -242,10 +242,56 @@ export async function toggleUserActive(userId: number, isActive: boolean): Promi
   })
 }
 
-export async function deleteUser(userId: number): Promise<void> {
-  await apiFetch(`/api/v1/users/${userId}`, {
+export async function deleteUser(userId: number): Promise<{ status: string; message: string }> {
+  return apiFetch<{ status: string; message: string }>(`/api/v1/users/${userId}`, {
     method: 'DELETE',
   })
+}
+
+export interface DeviceRecord {
+  id: number
+  user_id: number
+  username: string | null
+  device_identifier: string
+  name: string
+  is_active: boolean
+  last_seen_at: string | null
+}
+
+export async function listDevices(): Promise<DeviceRecord[]> {
+  return apiFetch<DeviceRecord[]>('/api/v1/users/devices/list')
+}
+
+export async function deleteDevice(deviceId: number): Promise<{ status: string; message: string }> {
+  return apiFetch<{ status: string; message: string }>(`/api/v1/users/devices/${deviceId}`, {
+    method: 'DELETE',
+  })
+}
+
+export async function downloadDesktopClient(): Promise<void> {
+  const res = await fetch('/api/v1/users/desktop-client/download', {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`
+    try {
+      const data = await res.json()
+      if (data?.detail) msg = String(data.detail)
+    } catch {
+      // ignore non-json
+    }
+    throw new Error(msg)
+  }
+  const blob = await res.blob()
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'DataNexus-Annotator-Client.zip'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  window.URL.revokeObjectURL(url)
 }
 
 export async function getHandoffStatus(jobId: string): Promise<HandoffStatus> {

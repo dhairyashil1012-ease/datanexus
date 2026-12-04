@@ -21,7 +21,14 @@ from app.curation.db.models.candidate_window import CandidateWindow
 from app.curation.db.models.image_batch import ImageBatch
 from app.curation.db.models.job_source_task import JobSourceTask
 from app.db.session import session_scope
-from app.curation.domain.enums import BatchStatus, JOB_SOURCE_TASK_TERMINAL_STATUSES, JobSourceTaskStatus, SourceType
+from app.curation.domain.enums import (
+    BatchStatus,
+    JOB_SOURCE_TASK_TERMINAL_STATUSES,
+    JOB_TERMINAL_STATUSES,
+    JobSourceTaskStatus,
+    JobStatus,
+    SourceType,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -236,8 +243,10 @@ def admit_candidate_for_task(
                     .with_for_update(read=True, key_share=True)
                 )
 
-                # Enforce global target count stop: reject new admissions if buffered target already reached
+                # Enforce global target count stop & terminal job guard
                 job = db.get(Job, task.job_id)
+                if job and job.status in JOB_TERMINAL_STATUSES:
+                    return CandidateAdmission(CandidateAdmissionStatus.INACTIVE)
                 if job and job.project_id:
                     from app.curation.db.models.asset import Asset
                     from app.curation.domain.enums import AssetStatus
@@ -695,6 +704,46 @@ def get_candidate_window_stats(
             "staged": counts.get("STAGED", 0),
             "failed": counts.get("FAILED", 0),
         }
+
+
+def close_job_windows_and_reservations(
+    db,
+    job_id: uuid.UUID | str,
+    final_job_status: JobStatus,
+) -> tuple[int, int]:
+    """Close non-terminal windows and open/staged reservations when a job reaches a terminal state."""
+    job_uuid = uuid.UUID(str(job_id))
+    now_utc = datetime.now(timezone.utc)
+    res_terminal = (
+        "COMPLETED"
+        if final_job_status in (JobStatus.COMPLETED, JobStatus.COMPLETED_PARTIAL)
+        else "CANCELLED"
+    )
+
+    win_result = db.execute(
+        update(CandidateWindow)
+        .where(
+            CandidateWindow.job_id == job_uuid,
+            CandidateWindow.status.notin_(list(TERMINAL_WINDOW_STATES)),
+        )
+        .values(
+            status="COMPLETED",
+            completed_at=now_utc,
+            updated_at=now_utc,
+        )
+    )
+    res_result = db.execute(
+        update(CandidateReservation)
+        .where(
+            CandidateReservation.job_id == job_uuid,
+            CandidateReservation.status.in_(["RESERVED", "ACQUIRING", "STAGED"]),
+        )
+        .values(
+            status=res_terminal,
+            updated_at=now_utc,
+        )
+    )
+    return int(win_result.rowcount or 0), int(res_result.rowcount or 0)
 
 
 def cleanup_stale_reservations(db, window_id: uuid.UUID, stale_seconds: int = 60) -> int:

@@ -725,6 +725,8 @@ def evaluate_job_completion(self, job_id: str):
                 if t.status not in JOB_SOURCE_TASK_TERMINAL_STATUSES:
                     task_repo.set_status(t.id, JobSourceTaskStatus.CANCELLED)
                     cleanup_local.delay(str(t.id))
+            from app.curation.services.candidate_reservation_service import close_job_windows_and_reservations
+            close_job_windows_and_reservations(db, job_uuid, JobStatus.CANCELLED)
 
             staging_dir = get_settings().work_root / "staging" / f"job_{job_id}"
             if staging_dir.exists():
@@ -995,6 +997,8 @@ def evaluate_job_completion(self, job_id: str):
             if t.status not in JOB_SOURCE_TASK_TERMINAL_STATUSES:
                 cleanup_local.delay(str(t.id))
 
+        from app.curation.services.candidate_reservation_service import close_job_windows_and_reservations
+        close_job_windows_and_reservations(db, job_uuid, new_status)
         db.commit()
 
         if new_status == JobStatus.FAILED:

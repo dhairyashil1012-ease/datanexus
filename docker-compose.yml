@@ -70,6 +70,7 @@ services:
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
+      - ./local-app:/app/local-app:ro
       - ./secrets:/app/secrets
       - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
       - unified_nas_data:/data
@@ -114,6 +115,7 @@ services:
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
+      - ./local-app:/app/local-app:ro
       - ./secrets:/app/secrets
       - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
       - unified_nas_data:/data
@@ -157,6 +159,7 @@ services:
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
+      - ./local-app:/app/local-app:ro
       - ./secrets:/app/secrets
       - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
       - unified_nas_data:/data
@@ -214,6 +217,7 @@ services:
     volumes:
       - ./backend/app:/app/app
       - ./backend/alembic:/app/alembic
+      - ./local-app:/app/local-app:ro
       - ./secrets:/app/secrets
       - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
       - unified_nas_data:/data

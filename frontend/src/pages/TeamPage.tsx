@@ -9,24 +9,28 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { listUsers, createUser, toggleUserActive, deleteUser, UserRecord } from '@/api/annotation'
+import {
+  listUsers,
+  createUser,
+  toggleUserActive,
+  deleteUser,
+  listDevices,
+  deleteDevice,
+  downloadDesktopClient,
+  UserRecord,
+  DeviceRecord,
+} from '@/api/annotation'
+import { useAuth } from '@/lib/auth'
+import { toast } from 'sonner'
 import { UserPlusIcon, PowerIcon, Trash2Icon, LaptopIcon, UsersIcon, ShieldCheckIcon, RefreshCwIcon, DownloadIcon, TerminalIcon, CheckCircle2Icon } from 'lucide-react'
 
-interface DeviceRecord {
-  id: number
-  user_id: number
-  username: string | null
-  device_identifier: string
-  name: string
-  is_active: boolean
-  last_seen_at: string | null
-}
-
 export function TeamPage() {
+  const { user: currentUser } = useAuth()
   const [users, setUsers] = useState<UserRecord[]>([])
   const [devices, setDevices] = useState<DeviceRecord[]>([])
   const [loadingUsers, setLoadingUsers] = useState(true)
   const [loadingDevices, setLoadingDevices] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const [dialogOpen, setDialogOpen] = useState(false)
@@ -35,11 +39,21 @@ export function TeamPage() {
   const [role, setRole] = useState('ANNOTATOR')
   const [submitting, setSubmitting] = useState(false)
 
+  const [deleteTarget, setDeleteTarget] = useState<UserRecord | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [togglingUserId, setTogglingUserId] = useState<number | null>(null)
+  const [downloadingClient, setDownloadingClient] = useState(false)
+
+  const activeSuperAdminCount = users.filter(
+    (u) => u.is_active && (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN')
+  ).length
+
   const loadUsersData = async () => {
     try {
       setLoadingUsers(true)
       const data = await listUsers()
       setUsers(data)
+      setError(null)
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load users')
     } finally {
@@ -50,16 +64,19 @@ export function TeamPage() {
   const loadDevicesData = async () => {
     try {
       setLoadingDevices(true)
-      const res = await fetch('/api/v1/users/devices/list', { credentials: 'include' })
-      if (res.ok) {
-        const data = await res.json()
-        setDevices(data)
-      }
+      const data = await listDevices()
+      setDevices(data)
     } catch {
-      // ignore
+      // ignore if role lacks device list access
     } finally {
       setLoadingDevices(false)
     }
+  }
+
+  const handleRefresh = async () => {
+    setRefreshing(true)
+    await Promise.all([loadUsersData(), loadDevicesData()])
+    setRefreshing(false)
   }
 
   useEffect(() => {
@@ -71,37 +88,69 @@ export function TeamPage() {
     e.preventDefault()
     setSubmitting(true)
     try {
-      await createUser({ username, password, role })
+      const created = await createUser({ username: username.trim(), password, role })
       setDialogOpen(false)
       setUsername('')
       setPassword('')
       setRole('ANNOTATOR')
-      loadUsersData()
+      toast.success(`User "${created.username}" created (${created.role})`)
+      await loadUsersData()
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to create user')
+      toast.error(err instanceof Error ? err.message : 'Failed to create user')
     } finally {
       setSubmitting(false)
     }
   }
 
-  const handleToggle = async (userId: number, currentActive: boolean) => {
+  const handleToggle = async (target: UserRecord) => {
+    setTogglingUserId(target.id)
     try {
-      await toggleUserActive(userId, !currentActive)
-      loadUsersData()
+      const updated = await toggleUserActive(target.id, !target.is_active)
+      toast.success(
+        `User "${updated.username}" ${updated.is_active ? 'activated' : 'deactivated'}`
+      )
+      await loadUsersData()
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to toggle user status')
+      toast.error(err instanceof Error ? err.message : 'Failed to toggle user status')
+    } finally {
+      setTogglingUserId(null)
     }
   }
 
-  const handleDelete = async (userId: number, targetUsername: string) => {
-    if (!window.confirm(`Delete user "${targetUsername}"? This action cannot be undone.`)) {
-      return
-    }
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return
+    setDeleting(true)
     try {
-      await deleteUser(userId)
-      loadUsersData()
+      const res = await deleteUser(deleteTarget.id)
+      toast.success(res?.message || `User "${deleteTarget.username}" deleted`)
+      setDeleteTarget(null)
+      await Promise.all([loadUsersData(), loadDevicesData()])
     } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Failed to delete user')
+      toast.error(err instanceof Error ? err.message : 'Failed to delete user')
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  const handleRemoveDevice = async (device: DeviceRecord) => {
+    try {
+      await deleteDevice(device.id)
+      toast.success(`Workstation "${device.name}" unregistered`)
+      await loadDevicesData()
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to remove workstation')
+    }
+  }
+
+  const handleDownloadClient = async () => {
+    setDownloadingClient(true)
+    try {
+      await downloadDesktopClient()
+      toast.success('Downloading DataNexus Annotator Desktop Client')
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Failed to download desktop client')
+    } finally {
+      setDownloadingClient(false)
     }
   }
 
@@ -114,12 +163,10 @@ export function TeamPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => {
-                loadUsersData()
-                loadDevicesData()
-              }}
+              disabled={refreshing}
+              onClick={handleRefresh}
             >
-              <RefreshCwIcon className="mr-1.5 size-3.5" /> Refresh
+              <RefreshCwIcon className={`mr-1.5 size-3.5 ${refreshing ? 'animate-spin' : ''}`} /> Refresh
             </Button>
             <Button onClick={() => setDialogOpen(true)} size="sm">
               <UserPlusIcon className="mr-2 size-4" /> Add User
@@ -206,55 +253,85 @@ export function TeamPage() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {users.map((u) => (
-                        <TableRow key={u.id}>
-                          <TableCell className="font-mono text-xs">{u.id}</TableCell>
-                          <TableCell className="font-semibold">{u.username}</TableCell>
-                          <TableCell>
-                            <Badge
-                              variant={
-                                u.role === 'SUPER_ADMIN' || u.role === 'ADMIN'
-                                  ? 'default'
-                                  : u.role === 'DATA_ENGINEER'
-                                  ? 'secondary'
-                                  : 'outline'
-                              }
-                            >
-                              {u.role}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant={u.is_active ? 'default' : 'destructive'}>
-                              {u.is_active ? 'Active' : 'Disabled'}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground">
-                            {new Date(u.created_at).toLocaleDateString()}
-                          </TableCell>
-                          <TableCell className="text-right space-x-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleToggle(u.id, u.is_active)}
-                              title={u.is_active ? 'Disable User' : 'Enable User'}
-                            >
-                              <PowerIcon
-                                className={`size-4 ${
-                                  u.is_active ? 'text-amber-500' : 'text-emerald-500'
-                                }`}
-                              />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleDelete(u.id, u.username)}
-                              title="Delete User"
-                            >
-                              <Trash2Icon className="size-4 text-destructive" />
-                            </Button>
-                          </TableCell>
-                        </TableRow>
-                      ))}
+                      {users.map((u) => {
+                        const isSelf = currentUser?.username === u.username || currentUser?.id === u.id
+                        const isLastSuperAdmin =
+                          u.is_active &&
+                          (u.role === 'SUPER_ADMIN' || u.role === 'ADMIN') &&
+                          activeSuperAdminCount <= 1
+                        return (
+                          <TableRow key={u.id}>
+                            <TableCell className="font-mono text-xs">{u.id}</TableCell>
+                            <TableCell className="font-semibold">
+                              {u.username}
+                              {isSelf && (
+                                <span className="ml-2 text-[10px] font-normal text-muted-foreground">(You)</span>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant={
+                                  u.role === 'SUPER_ADMIN' || u.role === 'ADMIN'
+                                    ? 'default'
+                                    : u.role === 'DATA_ENGINEER'
+                                    ? 'secondary'
+                                    : 'outline'
+                                }
+                              >
+                                {u.role}
+                              </Badge>
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant={u.is_active ? 'default' : 'destructive'}>
+                                {u.is_active ? 'Active' : 'Disabled'}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-xs text-muted-foreground">
+                              {new Date(u.created_at).toLocaleDateString()}
+                            </TableCell>
+                            <TableCell className="text-right space-x-1">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={isSelf || isLastSuperAdmin || togglingUserId === u.id}
+                                onClick={() => handleToggle(u)}
+                                aria-label={u.is_active ? `Disable ${u.username}` : `Enable ${u.username}`}
+                                title={
+                                  isSelf
+                                    ? 'Cannot disable your own account'
+                                    : isLastSuperAdmin
+                                    ? 'Cannot disable the last active SUPER_ADMIN'
+                                    : u.is_active
+                                    ? 'Disable User'
+                                    : 'Enable User'
+                                }
+                              >
+                                <PowerIcon
+                                  className={`size-4 ${
+                                    u.is_active ? 'text-amber-500' : 'text-emerald-500'
+                                  }`}
+                                />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                disabled={isSelf || isLastSuperAdmin}
+                                onClick={() => setDeleteTarget(u)}
+                                aria-label={`Delete ${u.username}`}
+                                title={
+                                  isSelf
+                                    ? 'Cannot delete your own account'
+                                    : isLastSuperAdmin
+                                    ? 'Cannot delete the last active SUPER_ADMIN'
+                                    : 'Delete User'
+                                }
+                              >
+                                <Trash2Icon className="size-4 text-destructive" />
+                              </Button>
+                            </TableCell>
+                          </TableRow>
+                        )
+                      })}
                     </TableBody>
                   </Table>
                 )}
@@ -290,6 +367,7 @@ export function TeamPage() {
                         <TableHead>Paired User</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead>Last Heartbeat</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -305,6 +383,17 @@ export function TeamPage() {
                           </TableCell>
                           <TableCell className="text-xs text-muted-foreground">
                             {d.last_seen_at ? new Date(d.last_seen_at).toLocaleString() : 'Never'}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRemoveDevice(d)}
+                              aria-label={`Remove workstation ${d.name}`}
+                              title="Unregister Workstation"
+                            >
+                              <Trash2Icon className="size-4 text-destructive" />
+                            </Button>
                           </TableCell>
                         </TableRow>
                       ))}
@@ -325,7 +414,13 @@ export function TeamPage() {
                       Standalone enterprise client with AI pre-annotations, integrated labeling canvas, and local caching.
                     </CardDescription>
                   </div>
-                  <Badge variant="outline" className="font-mono text-xs">v2.4.0 Production</Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="font-mono text-xs">v2.4.0 Production</Badge>
+                    <Button size="sm" onClick={handleDownloadClient} disabled={downloadingClient}>
+                      <DownloadIcon className="mr-1.5 size-3.5" />
+                      {downloadingClient ? 'Packaging...' : 'Download Client (.zip)'}
+                    </Button>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent className="space-y-6">
@@ -387,8 +482,8 @@ cd local-app
                     Edit <code className="bg-muted px-1 py-0.5 rounded text-[11px]">local-app/config.env</code> to point to this DataNexus host:
                   </p>
                   <pre className="p-2.5 bg-background border rounded text-xs font-mono">
-{`CENTRAL_SERVER_URL=http://192.168.1.8:8081
-ANNOTATOR_USERNAME=admin
+{`CENTRAL_SERVER_URL=${typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8082'}
+ANNOTATOR_USERNAME=${currentUser?.username || 'admin'}
 WORKSPACE_DIR=./work_data`}
                   </pre>
                 </div>
@@ -448,6 +543,35 @@ WORKSPACE_DIR=./work_data`}
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete User Confirmation Dialog */}
+      <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete User Account</DialogTitle>
+          </DialogHeader>
+          {deleteTarget && (
+            <div className="space-y-3 text-sm">
+              <p>
+                Are you sure you want to permanently delete{' '}
+                <span className="font-semibold">{deleteTarget.username}</span>{' '}
+                (<span className="font-mono text-xs">{deleteTarget.role}</span>)?
+              </p>
+              <p className="text-xs text-muted-foreground">
+                This action cannot be undone. Accounts linked to existing assignments or annotation submissions cannot be deleted and should be disabled instead.
+              </p>
+            </div>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button type="button" variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
+              {deleting ? 'Deleting...' : 'Delete User'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </>

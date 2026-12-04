@@ -1,10 +1,15 @@
 """User administration and Device endpoints."""
 
 from datetime import datetime, timezone, timedelta
+import io
+import os
+from pathlib import Path
 import secrets
 from typing import List, Optional
+import zipfile
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -46,42 +51,72 @@ def create_user(
     current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN"])),
     db: Session = Depends(get_db),
 ):
-    target_role = req.role.upper()
-    valid_roles = {"SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "ANNOTATION_MANAGER", "MANAGER", "ANNOTATOR"}
+    clean_username = (req.username or "").strip()
+    if len(clean_username) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username must be at least 2 characters",
+        )
+    if not req.password or len(req.password) < 6:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 6 characters",
+        )
+
+    target_role = normalize_role((req.role or "").strip().upper())
+    valid_roles = {"SUPER_ADMIN", "DATA_ENGINEER", "ANNOTATION_MANAGER", "ANNOTATOR"}
     if target_role not in valid_roles:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid role '{target_role}'. Valid roles: SUPER_ADMIN, DATA_ENGINEER, ANNOTATION_MANAGER, ANNOTATOR",
+            detail=f"Invalid role '{req.role}'. Valid roles: SUPER_ADMIN, DATA_ENGINEER, ANNOTATION_MANAGER, ANNOTATOR",
+        )
+    if target_role == "SUPER_ADMIN" and normalize_role(current_user.role) != "SUPER_ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only SUPER_ADMIN can create another SUPER_ADMIN account",
         )
 
-    existing = db.query(User).filter(User.username == req.username).first()
+    existing = db.query(User).filter(User.username == clean_username).first()
     if existing:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Username '{req.username}' already exists")
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Username '{clean_username}' already exists",
+        )
 
     new_user = User(
-        username=req.username,
+        username=clean_username,
         password_hash=hash_password(req.password),
         role=target_role,
         is_active=req.is_active,
     )
     db.add(new_user)
+    db.flush()
+
+    audit = AuditEvent(
+        user_id=current_user.id,
+        action="USER_CREATED",
+        resource_type="user",
+        resource_id=str(new_user.id),
+        details={"username": new_user.username, "role": new_user.role},
+    )
+    db.add(audit)
     db.commit()
     db.refresh(new_user)
-
-    try:
-        audit = AuditEvent(
-            user_id=current_user.id,
-            action="USER_CREATED",
-            resource_type="user",
-            resource_id=str(new_user.id),
-            details={"username": new_user.username, "role": new_user.role},
-        )
-        db.add(audit)
-        db.commit()
-    except Exception:
-        pass
-
     return new_user
+
+
+def _count_other_active_super_admins(db: Session, exclude_user_id: int) -> int:
+    rows = (
+        db.query(User)
+        .filter(
+            User.id != exclude_user_id,
+            User.is_active.is_(True),
+            User.role.in_(["SUPER_ADMIN", "ADMIN"]),
+        )
+        .with_for_update()
+        .all()
+    )
+    return len(rows)
 
 
 @router.patch("/{user_id}", response_model=UserOut)
@@ -91,34 +126,74 @@ def update_user(
     current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN"])),
     db: Session = Depends(get_db),
 ):
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    target_norm_role = normalize_role(target.role)
+    caller_norm_role = normalize_role(current_user.role)
+
+    if target_norm_role == "SUPER_ADMIN" and caller_norm_role != "SUPER_ADMIN":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only SUPER_ADMIN can modify a SUPER_ADMIN account",
+        )
+
+    if target.id == current_user.id and req.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot deactivate your own account",
+        )
+
+    new_role_norm = target_norm_role
+    if req.role is not None:
+        new_role_norm = normalize_role(req.role.strip().upper())
+        valid_roles = {"SUPER_ADMIN", "DATA_ENGINEER", "ANNOTATION_MANAGER", "ANNOTATOR"}
+        if new_role_norm not in valid_roles:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid role '{req.role}'. Valid roles: SUPER_ADMIN, DATA_ENGINEER, ANNOTATION_MANAGER, ANNOTATOR",
+            )
+        if target.id == current_user.id and new_role_norm != target_norm_role:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot change your own role",
+            )
+
+    will_lose_super_admin = target_norm_role == "SUPER_ADMIN" and target.is_active and (
+        req.is_active is False or (req.role is not None and new_role_norm != "SUPER_ADMIN")
+    )
+    if will_lose_super_admin and _count_other_active_super_admins(db, target.id) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot deactivate or demote the last active SUPER_ADMIN account",
+        )
 
     changes = {}
     if req.is_active is not None:
         target.is_active = req.is_active
         changes["is_active"] = req.is_active
     if req.role is not None:
-        target.role = req.role.upper()
-        changes["role"] = target.role
+        target.role = new_role_norm
+        changes["role"] = new_role_norm
     if req.password:
+        if len(req.password) < 6:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Password must be at least 6 characters",
+            )
         target.password_hash = hash_password(req.password)
         changes["password_reset"] = True
 
-    try:
-        audit = AuditEvent(
-            user_id=current_user.id,
-            action="USER_UPDATED",
-            resource_type="user",
-            resource_id=str(target.id),
-            details=changes,
-        )
-        db.add(audit)
-        db.commit()
-    except Exception:
-        db.commit()
-
+    audit = AuditEvent(
+        user_id=current_user.id,
+        action="USER_UPDATED",
+        resource_type="user",
+        resource_id=str(target.id),
+        details=changes,
+    )
+    db.add(audit)
+    db.commit()
     db.refresh(target)
     return target
 
@@ -129,11 +204,25 @@ def delete_user(
     current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN"])),
     db: Session = Depends(get_db),
 ):
-    target = db.query(User).filter(User.id == user_id).first()
+    target = db.query(User).filter(User.id == user_id).with_for_update().first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     if target.id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own account")
+
+    target_norm_role = normalize_role(target.role)
+    caller_norm_role = normalize_role(current_user.role)
+    if target_norm_role == "SUPER_ADMIN":
+        if caller_norm_role != "SUPER_ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only SUPER_ADMIN can delete a SUPER_ADMIN account",
+            )
+        if _count_other_active_super_admins(db, target.id) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot delete the last active SUPER_ADMIN account",
+            )
 
     username = target.username
     try:
@@ -204,6 +293,11 @@ def enroll_device(
     token = secrets.token_hex(32)
 
     if existing:
+        if existing.user_id != current_user.id and normalize_role(current_user.role) != "SUPER_ADMIN":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Workstation identifier is already paired with another user",
+            )
         existing.last_seen_at = now_utc
         existing.name = req.name
         existing.is_active = True
@@ -268,4 +362,66 @@ def heartbeat(
         status="ok",
         lease_renewed=lease_renewed,
         lease_expires_at=expires_at_str,
+    )
+
+
+@router.delete("/devices/{device_id}")
+def delete_device(
+    device_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Unregister a desktop workstation device."""
+    device = db.query(Device).filter(Device.id == device_id).first()
+    if not device:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workstation device not found")
+    if device.user_id != current_user.id and normalize_role(current_user.role) != "SUPER_ADMIN":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to remove this workstation")
+
+    dev_identifier = device.device_identifier
+    db.delete(device)
+    db.add(
+        AuditEvent(
+            user_id=current_user.id,
+            action="DEVICE_REMOVED",
+            resource_type="device",
+            resource_id=str(device_id),
+            details={"device_identifier": dev_identifier},
+        )
+    )
+    db.commit()
+    return {"status": "ok", "message": f"Workstation '{dev_identifier}' unregistered"}
+
+
+@router.get("/desktop-client/download")
+def download_desktop_client(
+    current_user: User = Depends(get_current_user),
+):
+    """Package and download the DataNexus Annotator Desktop Client bundle."""
+    local_app_dir = Path(os.getenv("DESKTOP_CLIENT_DIR", "/app/local-app"))
+    if not local_app_dir.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Annotator desktop client package directory not found on server",
+        )
+
+    buf = io.BytesIO()
+    excluded_parts = {"__pycache__", ".venv", "work_data", ".git", ".pytest_cache"}
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(local_app_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(local_app_dir)
+            if any(part in excluded_parts for part in rel.parts) or file_path.suffix == ".pyc":
+                continue
+            zf.write(file_path, arcname=f"local-app/{rel.as_posix()}")
+    buf.seek(0)
+
+    return StreamingResponse(
+        buf,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="DataNexus-Annotator-Client.zip"',
+            "X-Desktop-Client-Version": "2.4.0",
+        },
     )
