@@ -81,7 +81,11 @@ const TASK_OPTIONS = [
   },
 ]
 
-const DEFAULT_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16']
+// Annotation class palette persisted to label_taxonomy[].color and rendered in annotation tools (not UI theme)
+const DEFAULT_COLORS = [
+  '#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6', '#EC4899', '#06B6D4', '#84CC16',
+  '#6366F1', '#14B8A6', '#F97316', '#E11D48', '#A855F7', '#D946EF', '#0EA5E9', '#65A30D',
+]
 
 export function ProjectNewPage() {
   const navigate = useNavigate()
@@ -403,7 +407,7 @@ export function ProjectNewPage() {
                     currentStep === step.num
                       ? 'text-primary font-bold'
                       : currentStep > step.num
-                      ? 'text-emerald-600 font-medium'
+                      ? 'text-green-text font-medium'
                       : 'text-muted-foreground'
                   }`}
                 >
@@ -412,7 +416,7 @@ export function ProjectNewPage() {
                       currentStep === step.num
                         ? 'bg-primary text-primary-foreground shadow-sm'
                         : currentStep > step.num
-                        ? 'bg-emerald-100 text-emerald-800'
+                        ? 'bg-green-lightest text-green-text'
                         : 'bg-muted text-muted-foreground'
                     }`}
                   >
@@ -603,7 +607,7 @@ export function ProjectNewPage() {
               </div>
 
               <div className="bg-muted/40 rounded-lg p-3 text-xs text-muted-foreground flex items-center gap-2">
-                <CheckCircle2Icon className="size-4 text-emerald-600 shrink-0" />
+                <CheckCircle2Icon className="size-4 text-green-text shrink-0" />
                 <span>
                   <strong>Output Guarantee:</strong> All automated SAM 3 annotations and collection exports in this project will conform strictly to{' '}
                   <strong className="text-foreground">{TASK_OPTIONS.find((t) => t.id === taskType)?.outputContract}</strong>.
@@ -800,7 +804,7 @@ export function ProjectNewPage() {
                                 onClick={() => handleNavigateFolder(fName)}
                                 className="flex items-center gap-2 cursor-pointer min-w-0 flex-1 py-0.5 group"
                               >
-                                <FolderIcon className="size-4 text-blue-500 shrink-0 group-hover:text-blue-600" />
+                                <FolderIcon className="size-4 text-primary-text shrink-0" />
                                 <span className="font-medium truncate group-hover:text-primary transition-colors">
                                   {fName}
                                 </span>
@@ -955,8 +959,8 @@ export function ProjectNewPage() {
                         <div
                           className={`p-2.5 rounded-md border text-xs flex items-start gap-2 ${
                             accessResult.write
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-800 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
-                              : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300'
+                              ? 'bg-green-lightest border-line-green text-green-text'
+                              : 'bg-yellow-lightest border-line-yellow text-yellow-text'
                           }`}
                         >
                           <CheckCircle2Icon className="size-4 shrink-0 mt-0.5" />

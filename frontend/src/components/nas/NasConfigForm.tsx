@@ -91,17 +91,17 @@ function TestResultPanel({ result }: { result: NasTestResult }) {
       className={cn(
         'flex flex-col gap-3 rounded-xl border p-4 text-sm',
         result.ok
-          ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-900 dark:text-emerald-100'
-          : 'border-destructive/50 bg-destructive/10 text-destructive',
+          ? 'border-line-green bg-green-lightest text-txt'
+          : 'border-line-red bg-red-lightest text-red-text',
       )}
     >
       <div className="flex items-center gap-2">
         {result.ok ? (
-          <CheckCircle2Icon className="size-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <CheckCircle2Icon className="size-5 text-green-text shrink-0" />
         ) : (
-          <XCircleIcon className="size-5 text-destructive shrink-0" />
+          <XCircleIcon className="size-5 text-red-text shrink-0" />
         )}
-        <span className={cn('text-base font-bold', result.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-destructive')}>
+        <span className={cn('text-base font-bold', result.ok ? 'text-green-text' : 'text-red-text')}>
           {result.ok ? 'NAS connected' : 'NAS disconnected'}
         </span>
         <Badge variant={result.ok ? 'success' : 'destructive'} className="ml-auto text-xs">

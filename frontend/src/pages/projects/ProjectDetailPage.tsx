@@ -620,7 +620,7 @@ export function ProjectDetailPage() {
               <Badge variant="outline" className="text-xs uppercase font-semibold">
                 {project.status}
               </Badge>
-              <Badge className="bg-primary/10 text-primary border-primary/20 text-xs font-semibold">
+              <Badge className="bg-primary-lightest text-primary-text border-line-primary text-xs font-semibold">
                 Task: {project.task_type.replace(/_/g, ' ')}
               </Badge>
             </div>
@@ -707,7 +707,7 @@ export function ProjectDetailPage() {
 
               <Card className="p-4 space-y-1">
                 <span className="text-xs text-muted-foreground font-medium">Curated Images</span>
-                <p className="text-2xl font-bold text-emerald-600">{stats?.total_curated || 0}</p>
+                <p className="text-2xl font-bold text-green-text">{stats?.total_curated || 0}</p>
                 <div className="space-y-1 pt-1">
                   <div className="flex justify-between text-[11px]">
                     <span className="text-muted-foreground">Goal: {project.target_count}</span>
@@ -719,7 +719,7 @@ export function ProjectDetailPage() {
 
               <Card className="p-4 space-y-1">
                 <span className="text-xs text-muted-foreground font-medium">Annotation Batches</span>
-                <p className="text-2xl font-bold text-blue-600">{assignments.length}</p>
+                <p className="text-2xl font-bold text-primary-text">{assignments.length}</p>
                 <p className="text-[11px] text-muted-foreground">{stats?.total_datasets || 0} datasets registered</p>
               </Card>
 
@@ -737,10 +737,10 @@ export function ProjectDetailPage() {
             </div>
 
             {/* Task-Based Output Contract Card */}
-            <Card className="p-5 border-primary/20 bg-primary/5 space-y-3">
+            <Card className="p-5 border-line-primary bg-primary-lightest/40 space-y-3">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <SparklesIcon className="size-4 text-primary" />
+                  <SparklesIcon className="size-4 text-primary-text" />
                   <h3 className="font-semibold text-sm text-foreground">Task-Based Output Contract (Single Source of Truth)</h3>
                 </div>
                 <Badge variant="outline" className="font-mono text-xs">Strict Mode Active</Badge>
@@ -755,7 +755,7 @@ export function ProjectDetailPage() {
                 </div>
                 <div className="p-3 bg-background rounded-lg border space-y-1">
                   <span className="text-[11px] text-muted-foreground uppercase font-bold">Required Output</span>
-                  <p className="font-semibold text-primary text-sm">{taskInfo.output}</p>
+                  <p className="font-semibold text-primary-text text-sm">{taskInfo.output}</p>
                 </div>
                 <div className="p-3 bg-background rounded-lg border space-y-1">
                   <span className="text-[11px] text-muted-foreground uppercase font-bold">Canonical Storage Format</span>
@@ -815,13 +815,13 @@ export function ProjectDetailPage() {
 
           {/* TAB 2: DATA SOURCES */}
           <TabsContent value="sources" className="space-y-4">
-            <Card className="p-5 space-y-3 border-primary/20 bg-primary/5">
+            <Card className="p-5 space-y-3 border-line-primary bg-primary-lightest/40">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <SparklesIcon className="size-4 text-primary" />
+                  <SparklesIcon className="size-4 text-primary-text" />
                   <h3 className="font-semibold text-sm">Automated Data Sourcing Pipeline</h3>
                 </div>
-                <Badge className="bg-primary/20 text-primary border-primary/30">Active Mode: AUTO</Badge>
+                <Badge className="bg-primary-lightest text-primary-text border-line-primary">Active Mode: AUTO</Badge>
               </div>
               <p className="text-xs text-muted-foreground">
                 In Auto mode, collection runs automatically discover, verify relevance, deduplicate, and balance data extraction across public benchmarks, ML platforms, and web sources.
@@ -837,7 +837,7 @@ export function ProjectDetailPage() {
                       <Card key={item.id} className="p-3.5 space-y-1.5 bg-card/50">
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-xs text-foreground">{item.name}</span>
-                          <span className="size-2 rounded-full bg-emerald-500" title="Online" />
+                          <span className="size-2 rounded-full bg-green" title="Online" />
                         </div>
                         <p className="text-[11px] text-muted-foreground line-clamp-2">{item.desc}</p>
                       </Card>
@@ -919,14 +919,14 @@ export function ProjectDetailPage() {
                         </TableCell>
                         <TableCell>{j.total_discovered}</TableCell>
                         <TableCell>{j.total_downloaded}</TableCell>
-                        <TableCell className="font-bold text-emerald-600">{j.total_accepted}</TableCell>
+                        <TableCell className="font-bold text-green-text">{j.total_accepted}</TableCell>
                         <TableCell>{j.target_count}</TableCell>
                         <TableCell className="text-right space-x-1">
                           {j.status === 'RUNNING' && (
                             <Button
                               size="sm"
                               variant="ghost"
-                              className="h-7 px-2 text-amber-600"
+                              className="h-7 px-2 text-yellow-text"
                               onClick={() => handleJobAction(j.id, 'pause')}
                             >
                               <PauseIcon className="size-3" />
@@ -936,7 +936,7 @@ export function ProjectDetailPage() {
                             <Button
                               size="sm"
                               variant="ghost"
-                              className="h-7 px-2 text-emerald-600"
+                              className="h-7 px-2 text-green-text"
                               onClick={() => handleJobAction(j.id, 'resume')}
                             >
                               <PlayIcon className="size-3" />
@@ -1113,7 +1113,7 @@ export function ProjectDetailPage() {
                         alt="Annotation item"
                         className="w-full h-full object-cover"
                       />
-                      <Badge className="absolute top-1.5 left-1.5 text-[10px] bg-black/70">
+                      <Badge className="absolute top-1.5 left-1.5 text-[10px] bg-bg-invert text-txt-on-invert">
                         {item.item_state}
                       </Badge>
                     </div>
@@ -1123,7 +1123,7 @@ export function ProjectDetailPage() {
                         <Button
                           size="sm"
                           variant="default"
-                          className="flex-1 h-7 text-xs bg-emerald-600 hover:bg-emerald-700"
+                          className="flex-1 h-7 text-xs bg-green hover:bg-green-dark text-txt-button-invert"
                           onClick={() => handleReviewAction(item.id, 'APPROVE')}
                           disabled={reviewingItemId === item.id}
                         >
@@ -1189,7 +1189,7 @@ export function ProjectDetailPage() {
                     loading="lazy"
                   />
                   {img.has_annotations && (
-                    <div className="absolute top-1.5 right-1.5 bg-emerald-600 text-white text-[9px] px-1.5 py-0.5 rounded font-medium shadow-sm">
+                    <div className="absolute top-1.5 right-1.5 bg-green text-txt-button-invert text-[9px] px-1.5 py-0.5 rounded font-medium shadow-sm">
                       Annotated
                     </div>
                   )}
@@ -1405,8 +1405,8 @@ export function ProjectDetailPage() {
             </Card>
 
             {/* Danger Zone */}
-            <Card className="p-5 border-destructive/30 space-y-3 bg-destructive/5">
-              <h3 className="font-semibold text-sm text-destructive">Danger Zone</h3>
+            <Card className="p-5 border-line-red space-y-3 bg-red-lightest">
+              <h3 className="font-semibold text-sm text-red-text">Danger Zone</h3>
               <p className="text-xs text-muted-foreground">
                 Permanently delete this project, collection jobs, predictions, and datasets.
               </p>
@@ -1435,7 +1435,7 @@ export function ProjectDetailPage() {
                 <span className="text-xs font-semibold flex items-center gap-1.5 text-foreground">
                   <DatabaseIcon className="size-3.5 text-primary" /> Inherited Project Taxonomy ({taxonomyList.length || project.target_labels?.length || 1} classes)
                 </span>
-                <Badge variant="outline" className="text-[10px] text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300">
+                <Badge variant="outline" className="text-[10px] text-green-text bg-green-lightest border-line-green">
                   Auto-Loaded
                 </Badge>
               </div>
@@ -1512,7 +1512,7 @@ export function ProjectDetailPage() {
                     id="sync-goal-checkbox"
                     checked={syncProjectGoal}
                     onChange={(e) => setSyncProjectGoal(e.target.checked)}
-                    className="rounded border-gray-300 text-primary focus:ring-primary h-3.5 w-3.5 cursor-pointer"
+                    className="rounded border-line-subtle text-primary focus:ring-ring-primary h-3.5 w-3.5 cursor-pointer"
                   />
                   <Label htmlFor="sync-goal-checkbox" className="text-xs cursor-pointer font-normal text-muted-foreground">
                     Also update Project Goal to {jobTarget} images (currently {project?.target_count || 100})
@@ -1787,7 +1787,7 @@ export function ProjectDetailPage() {
                 </div>
                 <div className="p-2 border rounded bg-muted/20">
                   <span className="text-muted-foreground block text-[10px]">Relevance:</span>
-                  <span className="font-semibold text-emerald-600">
+                  <span className="font-semibold text-green-text">
                     {previewAsset.relevance_score ? `${(previewAsset.relevance_score * 100).toFixed(0)}%` : 'Passed'}
                   </span>
                 </div>

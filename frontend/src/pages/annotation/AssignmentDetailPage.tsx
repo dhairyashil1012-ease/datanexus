@@ -163,7 +163,7 @@ export function AssignmentDetailPage() {
                     <TableRow key={item.id}>
                       <TableCell className="font-mono text-xs">{item.file_id}</TableCell>
                       <TableCell className="font-mono text-xs flex items-center gap-2">
-                        <ImageIcon className="size-3.5 text-blue-500" />
+                        <ImageIcon className="size-3.5 text-primary-text" />
                         {item.normalized_path || `File #${item.file_id}`}
                       </TableCell>
                       <TableCell>

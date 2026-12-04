@@ -115,7 +115,7 @@ export function JobSummaryCard({
           </div>
 
           {job.error_message && (
-            <p className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">
+            <p className="rounded-md border border-line-red bg-red-lightest p-2 text-sm text-red-text">
               {job.error_message}
             </p>
           )}
@@ -149,7 +149,7 @@ export function JobSummaryCard({
               </code>
             </p>
             {errorMsg && (
-              <p className="rounded bg-destructive/10 p-2 text-xs text-destructive">{errorMsg}</p>
+              <p className="rounded border border-line-red bg-red-lightest p-2 text-xs text-red-text">{errorMsg}</p>
             )}
           </div>
 

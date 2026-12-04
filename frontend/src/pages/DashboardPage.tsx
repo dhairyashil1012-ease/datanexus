@@ -62,7 +62,7 @@ export function DashboardPage() {
 
       <div className="flex flex-col gap-6 p-6">
         {error && (
-          <div className="rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
+          <div className="rounded-md border border-line-red bg-red-lightest p-4 text-sm text-red-text">
             {error}
           </div>
         )}
@@ -86,10 +86,10 @@ export function DashboardPage() {
           <Card className="p-4 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-muted-foreground">Curated Assets</span>
-              <LayersIcon className="size-4 text-emerald-600" />
+              <LayersIcon className="size-4 text-green-text" />
             </div>
             <div className="flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-emerald-600">
+              <span className="text-2xl font-bold text-green-text">
                 {metrics?.total_assets_curated ?? 0}
               </span>
               <span className="text-xs text-muted-foreground font-mono">
@@ -102,7 +102,7 @@ export function DashboardPage() {
           <Card className="p-4 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-muted-foreground">Annotation Batches</span>
-              <DatabaseIcon className="size-4 text-blue-600" />
+              <DatabaseIcon className="size-4 text-primary-text" />
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-2xl font-bold">{metrics?.total_assignments ?? 0}</span>
@@ -116,10 +116,10 @@ export function DashboardPage() {
           <Card className="p-4 space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-muted-foreground">Review Queue</span>
-              <UserCheckIcon className="size-4 text-amber-600" />
+              <UserCheckIcon className="size-4 text-yellow-text" />
             </div>
             <div className="flex items-baseline justify-between">
-              <span className="text-2xl font-bold text-amber-600">
+              <span className="text-2xl font-bold text-yellow-text">
                 {metrics?.total_pending_review ?? 0}
               </span>
               <span className="text-xs text-muted-foreground font-mono">
@@ -221,7 +221,7 @@ export function DashboardPage() {
                     <HardDriveIcon className="size-3.5 text-muted-foreground" />
                     <span>Central NAS Storage</span>
                   </div>
-                  <Badge variant="default" className="bg-emerald-600 font-mono text-[10px]">
+                  <Badge variant="success" className="font-mono text-[10px]">
                     {metrics?.nas_storage_status || 'ONLINE'}
                   </Badge>
                 </div>
@@ -230,7 +230,7 @@ export function DashboardPage() {
                     <ActivityIcon className="size-3.5 text-muted-foreground" />
                     <span>Celery Execution Mesh</span>
                   </div>
-                  <Badge variant="default" className="bg-emerald-600 font-mono text-[10px]">
+                  <Badge variant="success" className="font-mono text-[10px]">
                     {metrics?.active_jobs ? `${metrics.active_jobs} Jobs Active` : 'Ready'}
                   </Badge>
                 </div>

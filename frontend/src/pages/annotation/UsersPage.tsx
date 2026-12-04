@@ -138,7 +138,7 @@ export function UsersPage() {
                         >
                           <PowerIcon
                             className={`size-4 ${
-                              u.is_active ? 'text-destructive' : 'text-emerald-500'
+                              u.is_active ? 'text-red-text' : 'text-green-text'
                             }`}
                           />
                         </Button>

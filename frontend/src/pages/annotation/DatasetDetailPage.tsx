@@ -151,7 +151,7 @@ export function DatasetDetailPage() {
                       {directories.map((dir) => (
                         <TableRow key={dir.id}>
                           <TableCell className="font-mono text-xs flex items-center gap-2">
-                            <FolderIcon className="size-4 text-amber-500" />
+                            <FolderIcon className="size-4 text-yellow-text" />
                             {dir.normalized_path || '/ (root)'}
                           </TableCell>
                           <TableCell className="text-right">{dir.direct_image_count}</TableCell>
@@ -192,7 +192,7 @@ export function DatasetDetailPage() {
                       {files.map((file) => (
                         <TableRow key={file.id}>
                           <TableCell className="font-mono text-xs flex items-center gap-2">
-                            <ImageIcon className="size-3.5 text-blue-500" />
+                            <ImageIcon className="size-3.5 text-primary-text" />
                             {file.normalized_path}
                           </TableCell>
                           <TableCell>

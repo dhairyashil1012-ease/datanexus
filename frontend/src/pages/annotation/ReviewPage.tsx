@@ -47,7 +47,7 @@ export function ReviewPage() {
 
       <div className="flex flex-col gap-6 p-6">
         {error && (
-          <div className="rounded-md bg-destructive/15 p-4 text-sm text-destructive">{error}</div>
+          <div className="rounded-md border border-line-red bg-red-lightest p-4 text-sm text-red-text">{error}</div>
         )}
 
         <Card>
@@ -62,7 +62,7 @@ export function ReviewPage() {
               <div className="py-8 text-center text-muted-foreground">Loading review items...</div>
             ) : reviews.length === 0 ? (
               <div className="py-12 text-center text-muted-foreground">
-                <CheckCheckIcon className="mx-auto mb-2 size-8 opacity-40 text-emerald-500" />
+                <CheckCheckIcon className="mx-auto mb-2 size-8 opacity-40 text-green-text" />
                 All declarations reviewed. Queue is currently empty!
               </div>
             ) : (
@@ -93,7 +93,7 @@ export function ReviewPage() {
                         <Button
                           size="sm"
                           variant="outline"
-                          className="text-emerald-600 hover:text-emerald-700"
+                          className="text-green-text hover:bg-green-lightest border-line-green"
                           onClick={() => handleDecision(rev.id, 'APPROVED')}
                           disabled={processingId === rev.id}
                         >

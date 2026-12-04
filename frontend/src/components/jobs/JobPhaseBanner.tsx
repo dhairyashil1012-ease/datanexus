@@ -39,7 +39,7 @@ export function JobPhaseBanner({
 
   if (isStalled(job)) {
     return (
-      <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm">
+      <div className="rounded-md border border-line-red bg-red-lightest px-4 py-3 text-sm text-red-text">
         <span className="font-medium">No progress since {formatRelative(job.updated_at)}.</span>{' '}
         Every source has finished but the job has not advanced. The watchdog retries automatically.
       </div>

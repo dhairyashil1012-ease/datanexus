@@ -114,7 +114,7 @@ export function SettingsPage() {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">CSRF Protection</span>
-                    <Badge variant="default" className="bg-emerald-600">Active (Double-Submit Cookie)</Badge>
+                    <Badge variant="success">Active (Double-Submit Cookie)</Badge>
                   </div>
                 </CardContent>
               </Card>
@@ -139,7 +139,7 @@ export function SettingsPage() {
                   </div>
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Audit Log Immutability</span>
-                    <Badge variant="default" className="bg-emerald-600">Enforced via Postgres Trigger</Badge>
+                    <Badge variant="success">Enforced via Postgres Trigger</Badge>
                   </div>
                 </CardContent>
               </Card>

@@ -79,7 +79,7 @@ export function ProjectOverviewTab({
 
         <Card className="p-4 space-y-1">
           <span className="text-xs text-muted-foreground font-medium">Curated Images</span>
-          <p className="text-2xl font-bold text-emerald-600">{stats?.total_curated || 0}</p>
+          <p className="text-2xl font-bold text-green-text">{stats?.total_curated || 0}</p>
           <div className="space-y-1 pt-1">
             <div className="flex justify-between text-[11px]">
               <span className="text-muted-foreground">Target Goal ({project.target_count})</span>
@@ -91,7 +91,7 @@ export function ProjectOverviewTab({
 
         <Card className="p-4 space-y-1">
           <span className="text-xs text-muted-foreground font-medium">Annotation Batches</span>
-          <p className="text-2xl font-bold text-blue-600">{assignmentCount}</p>
+          <p className="text-2xl font-bold text-primary-text">{assignmentCount}</p>
           <p className="text-[11px] text-muted-foreground">{stats?.total_datasets || 0} datasets registered</p>
         </Card>
 

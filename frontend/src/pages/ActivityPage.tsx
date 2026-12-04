@@ -104,7 +104,7 @@ export function ActivityPage() {
           </Card>
           <Card className="p-4">
             <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-amber-500/10 p-2 text-amber-600">
+              <div className="rounded-lg bg-yellow-lightest p-2 text-yellow-text">
                 <ClockIcon className="size-5" />
               </div>
               <div>
@@ -115,7 +115,7 @@ export function ActivityPage() {
           </Card>
           <Card className="p-4">
             <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-emerald-500/10 p-2 text-emerald-600">
+              <div className="rounded-lg bg-green-lightest p-2 text-green-text">
                 <CheckCircle2Icon className="size-5" />
               </div>
               <div>
@@ -210,7 +210,7 @@ export function ActivityPage() {
                   <div className="py-8 text-center text-muted-foreground text-sm">Loading sync queue...</div>
                 ) : jobs.length === 0 ? (
                   <div className="py-12 text-center text-muted-foreground">
-                    <CheckCircle2Icon className="mx-auto size-10 stroke-1 mb-2 text-emerald-500 opacity-60" />
+                    <CheckCircle2Icon className="mx-auto size-10 stroke-1 mb-2 text-green-text opacity-60" />
                     <p className="font-medium">Sync work queue is currently clear.</p>
                     <p className="text-xs mt-1">Jobs will queue automatically when assignments or scans run.</p>
                   </div>
@@ -285,7 +285,7 @@ export function ActivityPage() {
                   <div className="rounded-lg border p-4 space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-sm">unified_worker_io</span>
-                      <Badge variant="default" className="bg-emerald-600">Online</Badge>
+                      <Badge variant="success">Online</Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">Queues: discovery, download, web, youtube</p>
                     <p className="text-xs font-mono text-muted-foreground">Concurrency: 8 threads</p>
@@ -294,7 +294,7 @@ export function ActivityPage() {
                   <div className="rounded-lg border p-4 space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-sm">unified_worker_gpu</span>
-                      <Badge variant="default" className="bg-emerald-600">Online</Badge>
+                      <Badge variant="success">Online</Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">Queues: filtering, dedup, phash</p>
                     <p className="text-xs font-mono text-muted-foreground">Concurrency: 2 workers</p>
@@ -303,7 +303,7 @@ export function ActivityPage() {
                   <div className="rounded-lg border p-4 space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="font-semibold text-sm">unified_sync_worker</span>
-                      <Badge variant="default" className="bg-emerald-600">Online</Badge>
+                      <Badge variant="success">Online</Badge>
                     </div>
                     <p className="text-xs text-muted-foreground">Queues: nas_sync, catalog_scan, transfer</p>
                     <p className="text-xs font-mono text-muted-foreground">Durable queue monitor: 10s cycle</p>

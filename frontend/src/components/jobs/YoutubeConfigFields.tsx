@@ -89,7 +89,7 @@ export function YoutubeConfigFields({
       </div>
 
       {showLowYieldWarning && (
-        <p className="text-xs text-amber-600 dark:text-amber-500">
+        <p className="text-xs text-yellow-text">
           {explicitUrlCount > 0 ? 'Video count' : 'Max videos'} × frames per video caps this source at{' '}
           {maxPossibleFrames} candidate frame{maxPossibleFrames === 1 ? '' : 's'}, below the job's target of{' '}
           {targetCount} accepted — some frames will also be rejected by relevance/dedup filtering, so raise

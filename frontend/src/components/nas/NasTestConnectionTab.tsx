@@ -132,62 +132,62 @@ export function NasTestConnectionTab({
         </div>
       ) : testResult ? (
         testResult.ok ? (
-          <div className="flex flex-col gap-4 rounded-xl border-2 border-emerald-500/50 bg-emerald-500/10 p-6 text-emerald-900 dark:text-emerald-100">
+          <div className="flex flex-col gap-4 rounded-xl border-2 border-line-green bg-green-lightest p-6 text-txt">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="flex size-11 items-center justify-center rounded-full bg-emerald-500 text-white shadow-sm">
+                <div className="flex size-11 items-center justify-center rounded-full bg-green text-txt-button-invert shadow-sm">
                   <CheckCircle2Icon className="size-6" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xl font-bold text-emerald-700 dark:text-emerald-300">
+                    <span className="text-xl font-bold text-green-text">
                       NAS connected
                     </span>
-                    <Badge variant="success" className="bg-emerald-600 text-white font-medium">
+                    <Badge variant="success" className="font-medium">
                       Online
                     </Badge>
                   </div>
-                  <p className="text-xs text-emerald-700/80 dark:text-emerald-300/80">
+                  <p className="text-xs text-green-text">
                     Real-time connection active and verified.
                   </p>
                 </div>
               </div>
-              <WifiIcon className="size-6 text-emerald-600 dark:text-emerald-400" />
+              <WifiIcon className="size-6 text-green-text" />
             </div>
 
-            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-emerald-500/20">
-              <div className="rounded-lg bg-background/80 p-3 shadow-xs">
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-line-green">
+              <div className="rounded-lg bg-bg-surface p-3 shadow-xs">
                 <span className="text-[11px] font-medium text-muted-foreground uppercase">Protocol</span>
                 <p className="text-sm font-semibold text-foreground uppercase">{activeProtocol}</p>
               </div>
-              <div className="rounded-lg bg-background/80 p-3 shadow-xs">
+              <div className="rounded-lg bg-bg-surface p-3 shadow-xs">
                 <span className="text-[11px] font-medium text-muted-foreground uppercase">Response Time (Latency)</span>
                 <p className="text-sm font-semibold text-foreground font-mono">
                   {testResult.latency_ms !== null ? `${Math.round(testResult.latency_ms)} ms` : 'N/A'}
                 </p>
               </div>
-              <div className="rounded-lg bg-background/80 p-3 shadow-xs">
+              <div className="rounded-lg bg-bg-surface p-3 shadow-xs">
                 <span className="text-[11px] font-medium text-muted-foreground uppercase">Read Access</span>
-                <p className="text-sm font-semibold text-emerald-600">
+                <p className="text-sm font-semibold text-green-text">
                   {testResult.can_read ? 'Verified (Can read)' : 'Cannot read'}
                 </p>
               </div>
-              <div className="rounded-lg bg-background/80 p-3 shadow-xs">
+              <div className="rounded-lg bg-bg-surface p-3 shadow-xs">
                 <span className="text-[11px] font-medium text-muted-foreground uppercase">Write Access</span>
-                <p className="text-sm font-semibold text-emerald-600">
+                <p className="text-sm font-semibold text-green-text">
                   {testResult.can_write ? 'Verified (Can write)' : 'Cannot write'}
                 </p>
               </div>
             </div>
 
-            <div className="text-xs text-emerald-800 dark:text-emerald-200">
+            <div className="text-xs text-green-text">
               {testResult.message}
             </div>
 
             {testResult.sample_files.length > 0 && (
-              <div className="rounded-lg border border-emerald-500/20 bg-background/80 p-3">
+              <div className="rounded-lg border border-line-green bg-bg-surface p-3">
                 <div className="flex items-center gap-1.5 mb-1.5 text-xs font-semibold text-foreground">
-                  <HardDriveIcon className="size-3.5 text-emerald-600" />
+                  <HardDriveIcon className="size-3.5 text-green-text" />
                   <span>Sample Files Verified on Share:</span>
                 </div>
                 <ul className="font-mono text-xs text-muted-foreground space-y-0.5 max-h-28 overflow-y-auto">
@@ -201,39 +201,39 @@ export function NasTestConnectionTab({
             )}
           </div>
         ) : (
-          <div className="flex flex-col gap-4 rounded-xl border-2 border-destructive/50 bg-destructive/10 p-6 text-destructive">
+          <div className="flex flex-col gap-4 rounded-xl border-2 border-line-red bg-red-lightest p-6 text-red-text">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
-                <div className="flex size-11 items-center justify-center rounded-full bg-destructive text-destructive-foreground shadow-sm">
+                <div className="flex size-11 items-center justify-center rounded-full bg-red text-txt-button-invert shadow-sm">
                   <XCircleIcon className="size-6" />
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xl font-bold text-destructive">
+                    <span className="text-xl font-bold text-red-text">
                       NAS disconnected
                     </span>
                     <Badge variant="destructive">
                       Offline
                     </Badge>
                   </div>
-                  <p className="text-xs text-destructive/80">
+                  <p className="text-xs text-red-text">
                     Failed to establish connection with the NAS.
                   </p>
                 </div>
               </div>
-              <WifiOffIcon className="size-6 text-destructive" />
+              <WifiOffIcon className="size-6 text-red-text" />
             </div>
 
-            <div className="rounded-lg border border-destructive/20 bg-background/90 p-3.5 text-xs">
+            <div className="rounded-lg border border-line-red bg-bg-surface p-3.5 text-xs">
               <span className="font-semibold text-foreground">Diagnostic Message: </span>
-              <p className="text-destructive font-mono mt-1 break-words">
+              <p className="text-red-text font-mono mt-1 break-words">
                 {testResult.message || 'Host unreachable or timed out'}
               </p>
             </div>
 
-            <div className="rounded-lg border border-destructive/20 bg-background/50 p-3 text-xs text-muted-foreground space-y-1">
+            <div className="rounded-lg border border-line-red bg-bg-surface p-3 text-xs text-muted-foreground space-y-1">
               <p className="font-semibold text-foreground flex items-center gap-1">
-                <ShieldAlertIcon className="size-3.5 text-destructive" />
+                <ShieldAlertIcon className="size-3.5 text-red-text" />
                 Troubleshooting Checklist:
               </p>
               <ul className="list-disc pl-5 space-y-1">

@@ -92,9 +92,9 @@ export function JobDetailPage() {
                 <Link to={`/jobs/${job.id}/assets`}>View assets</Link>
               </Button>
               {handoff?.dataset_id ? (
-                <Button asChild variant="outline" size="sm" className="border-emerald-500 text-emerald-600">
+                <Button asChild variant="outline" size="sm" className="border-line-green text-green-text hover:bg-green-lightest">
                   <Link to={`/annotation/datasets/${handoff.dataset_id}`}>
-                    <CheckCircleIcon className="mr-1.5 size-3.5 text-emerald-500" />
+                    <CheckCircleIcon className="mr-1.5 size-3.5 text-green-text" />
                     In Annotation (ID: {handoff.dataset_id})
                   </Link>
                 </Button>
@@ -119,7 +119,7 @@ export function JobDetailPage() {
         {isLoading && <Skeleton className="h-40 w-full" />}
 
         {error && (
-          <p className="rounded-md bg-destructive/10 p-4 text-sm text-destructive">
+          <p className="rounded-md border border-line-red bg-red-lightest p-4 text-sm text-red-text">
             Failed to load job: {error instanceof Error ? error.message : 'Unknown error'}
           </p>
         )}

@@ -250,7 +250,7 @@ export function NasStorageConfigFields({
                         {isVerifying ? (
                           <Loader2Icon className="size-3.5 animate-spin" />
                         ) : verificationResult?.exists ? (
-                          <CheckCircle2Icon className="size-3.5 text-emerald-600" />
+                          <CheckCircle2Icon className="size-3.5 text-green-text" />
                         ) : verificationResult && !verificationResult.exists ? (
                           <XCircleIcon className="size-3.5 text-destructive" />
                         ) : null}
@@ -275,7 +275,7 @@ export function NasStorageConfigFields({
                   {verificationResult && (
                     <div className="flex items-center gap-1.5 text-xs">
                       {verificationResult.exists ? (
-                        <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                        <span className="flex items-center gap-1 text-green-text font-medium">
                           <CheckCircle2Icon className="size-3.5" />
                           {verificationResult.message || 'Folder verified on NAS'}
                         </span>
@@ -325,7 +325,7 @@ export function NasStorageConfigFields({
                           </DialogTitle>
                           <div className="flex items-center gap-2">
                             <Badge variant="outline" className="text-[10px] text-muted-foreground gap-1 font-normal">
-                              <CheckCircle2Icon className="size-3 text-emerald-600" />
+                              <CheckCircle2Icon className="size-3 text-green-text" />
                               Single Request • Offline Browsing
                             </Badge>
                             <Button

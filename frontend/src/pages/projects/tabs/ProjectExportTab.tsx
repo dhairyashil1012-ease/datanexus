@@ -79,7 +79,7 @@ export function ProjectExportTab({ project, curatedCount, approvedCount }: Proje
         </div>
         <div className="flex items-center gap-2 text-xs">
           <Badge variant="outline" className="font-mono">{curatedCount} Curated Images</Badge>
-          <Badge variant="default" className="font-mono bg-emerald-600">{approvedCount} Certified Labeled</Badge>
+          <Badge variant="success" className="font-mono">{approvedCount} Certified Labeled</Badge>
         </div>
       </div>
 
@@ -115,7 +115,7 @@ export function ProjectExportTab({ project, curatedCount, approvedCount }: Proje
             <div className="space-y-2">
               <div className="flex justify-between text-xs">
                 <span className="font-medium text-foreground">Validation Split</span>
-                <span className="font-mono font-bold text-blue-600">{valSplit}%</span>
+                <span className="font-mono font-bold text-primary-text">{valSplit}%</span>
               </div>
               <input
                 type="range"
@@ -124,13 +124,13 @@ export function ProjectExportTab({ project, curatedCount, approvedCount }: Proje
                 step="5"
                 value={valSplit}
                 onChange={(e) => setValSplit(parseInt(e.target.value, 10))}
-                className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-blue-600"
+                className="w-full h-1.5 bg-muted rounded-lg appearance-none cursor-pointer accent-primary"
               />
             </div>
 
             <div className="flex justify-between text-xs pt-1 border-t">
               <span className="font-medium text-muted-foreground">Test / Holdout Split:</span>
-              <span className="font-mono font-bold text-amber-600">{testSplit}%</span>
+              <span className="font-mono font-bold text-yellow-text">{testSplit}%</span>
             </div>
 
             <div className="p-3 rounded-lg border bg-muted/20 text-[11px] text-muted-foreground space-y-1">

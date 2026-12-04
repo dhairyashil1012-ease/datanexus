@@ -118,15 +118,15 @@ export function ProjectsPage() {
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'ACTIVE':
-        return <Badge variant="default" className="bg-blue-600">Active</Badge>
+        return <Badge variant="default">Active</Badge>
       case 'COLLECTION':
-        return <Badge variant="secondary" className="bg-amber-500/10 text-amber-600">Collecting</Badge>
+        return <Badge variant="secondary" className="bg-yellow-lightest text-yellow-text border-transparent">Collecting</Badge>
       case 'CURATION':
-        return <Badge variant="secondary" className="bg-purple-500/10 text-purple-600">Curating</Badge>
+        return <Badge variant="secondary" className="bg-purple-lightest text-purple-text border-transparent">Curating</Badge>
       case 'ANNOTATION':
-        return <Badge variant="secondary" className="bg-teal-500/10 text-teal-600">Annotating</Badge>
+        return <Badge variant="secondary" className="bg-primary-lightest text-primary-text border-transparent">Annotating</Badge>
       case 'COMPLETED':
-        return <Badge variant="secondary" className="bg-emerald-500/10 text-emerald-600">Completed</Badge>
+        return <Badge variant="secondary" className="bg-green-lightest text-green-text border-transparent">Completed</Badge>
       case 'ARCHIVED':
         return <Badge variant="outline" className="text-muted-foreground">Archived</Badge>
       default:
@@ -156,7 +156,7 @@ export function ProjectsPage() {
         </div>
 
         {error && (
-          <div className="rounded-md border border-destructive/50 bg-destructive/10 p-4 text-sm text-destructive">
+          <div className="rounded-md border border-line-red bg-red-lightest p-4 text-sm text-red-text">
             {error}
           </div>
         )}
@@ -204,8 +204,8 @@ export function ProjectsPage() {
                         {getStatusBadge(p.status)}
                       </div>
                     </div>
-                    <CardTitle className="text-base font-semibold mt-2">
-                      <Link to={`/projects/${p.id}`} className="hover:text-primary transition-colors">
+                    <CardTitle className="text-base font-semibold mt-2 text-txt">
+                      <Link to={`/projects/${p.id}`} className="text-txt hover:text-primary-text transition-colors">
                         {p.name}
                       </Link>
                     </CardTitle>
@@ -269,7 +269,7 @@ export function ProjectsPage() {
                           variant="ghost"
                           size="sm"
                           onClick={(e) => openDeleteModal(p, e)}
-                          className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10"
+                          className="h-7 px-2 text-xs text-red-text hover:bg-red-lightest"
                           title="Delete Project"
                         >
                           <Trash2Icon className="size-3.5 mr-1" /> Delete

@@ -174,7 +174,7 @@ export function NasFileExplorer({
               disabled={accessTesting}
               className="h-8 px-2 text-xs"
             >
-              <ShieldCheckIcon className="size-3.5 mr-1 text-emerald-600" />
+              <ShieldCheckIcon className="size-3.5 mr-1 text-green-text" />
               {accessTesting ? 'Testing...' : 'Test Access'}
             </Button>
           </div>
@@ -212,15 +212,15 @@ export function NasFileExplorer({
           <div
             className={`p-2.5 rounded-md text-xs flex items-center justify-between border ${
               accessResult.read_access && accessResult.write_access
-                ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
-                : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
+                ? 'bg-green-lightest text-green-text border-line-green'
+                : 'bg-yellow-lightest text-yellow-text border-line-yellow'
             }`}
           >
             <div className="flex items-center gap-2">
               {accessResult.read_access && accessResult.write_access ? (
-                <CheckCircle2Icon className="size-4 text-emerald-600 shrink-0" />
+                <CheckCircle2Icon className="size-4 text-green-text shrink-0" />
               ) : (
-                <XCircleIcon className="size-4 text-amber-600 shrink-0" />
+                <XCircleIcon className="size-4 text-yellow-text shrink-0" />
               )}
               <span>{accessResult.message}</span>
             </div>
@@ -295,7 +295,7 @@ export function NasFileExplorer({
                 className="flex items-center justify-between p-2.5 px-3 text-xs hover:bg-muted/60 cursor-pointer group transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <FolderIcon className="size-4 text-blue-500 shrink-0 group-hover:text-blue-600" />
+                  <FolderIcon className="size-4 text-primary-text shrink-0" />
                   <span className="font-medium truncate">{name}</span>
                 </div>
                 <div className="flex items-center gap-2">

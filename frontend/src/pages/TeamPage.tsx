@@ -177,7 +177,7 @@ export function TeamPage() {
 
       <div className="flex flex-col gap-6 p-6">
         {error && (
-          <div className="rounded-md bg-destructive/15 p-4 text-sm text-destructive">{error}</div>
+          <div className="rounded-md border border-line-red bg-red-lightest p-4 text-sm text-red-text">{error}</div>
         )}
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -194,7 +194,7 @@ export function TeamPage() {
           </Card>
           <Card className="p-4">
             <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-emerald-500/10 p-2 text-emerald-600">
+              <div className="rounded-lg bg-green-lightest p-2 text-green-text">
                 <ShieldCheckIcon className="size-5" />
               </div>
               <div>
@@ -205,7 +205,7 @@ export function TeamPage() {
           </Card>
           <Card className="p-4">
             <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-blue-500/10 p-2 text-blue-600">
+              <div className="rounded-lg bg-primary-lightest p-2 text-primary-text">
                 <LaptopIcon className="size-5" />
               </div>
               <div>
@@ -308,7 +308,7 @@ export function TeamPage() {
                               >
                                 <PowerIcon
                                   className={`size-4 ${
-                                    u.is_active ? 'text-amber-500' : 'text-emerald-500'
+                                    u.is_active ? 'text-yellow-text' : 'text-green-text'
                                   }`}
                                 />
                               </Button>
@@ -435,7 +435,7 @@ export function TeamPage() {
                   </div>
                   <div className="p-4 border rounded-lg bg-card space-y-2">
                     <div className="flex items-center gap-2 font-semibold text-sm">
-                      <CheckCircle2Icon className="size-4 text-emerald-600" /> Offline Resilient
+                      <CheckCircle2Icon className="size-4 text-green-text" /> Offline Resilient
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Leases batch images locally, enables uninterrupted work without network connectivity, and syncs upon reconnection.
@@ -443,7 +443,7 @@ export function TeamPage() {
                   </div>
                   <div className="p-4 border rounded-lg bg-card space-y-2">
                     <div className="flex items-center gap-2 font-semibold text-sm">
-                      <TerminalIcon className="size-4 text-blue-600" /> Zero Config Sync
+                      <TerminalIcon className="size-4 text-primary-text" /> Zero Config Sync
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Auto-detects backend at <code className="bg-muted px-1 py-0.5 rounded text-[11px]">http://&lt;server-ip&gt;:8081</code> with secure token auth.

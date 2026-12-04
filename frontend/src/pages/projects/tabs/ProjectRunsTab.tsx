@@ -125,7 +125,7 @@ export function ProjectRunsTab({
                     <TableCell className="text-xs text-right font-mono font-medium">{job.total_discovered}</TableCell>
                     <TableCell className="text-xs text-right font-mono font-medium">{job.total_downloaded}</TableCell>
                     <TableCell className="text-xs text-right font-mono font-medium text-destructive">{job.total_filtered_out}</TableCell>
-                    <TableCell className="text-xs text-right font-mono font-bold text-emerald-600">{accepted}</TableCell>
+                    <TableCell className="text-xs text-right font-mono font-bold text-green-text">{accepted}</TableCell>
 
                     <TableCell className="text-xs text-muted-foreground">
                       {new Date(job.created_at).toLocaleDateString()}
@@ -160,7 +160,7 @@ export function ProjectRunsTab({
                             variant="ghost"
                             size="sm"
                             onClick={() => onJobAction(job.id, 'start')}
-                            className="h-7 w-7 p-0 text-emerald-600"
+                            className="h-7 w-7 p-0 text-green-text"
                             title="Start Run"
                           >
                             <PlayIcon className="size-3.5" />
