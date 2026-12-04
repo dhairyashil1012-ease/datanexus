@@ -201,8 +201,6 @@ export function ProjectDetailPage() {
   const [sam3Confidence, setSam3Confidence] = useState(0.5)
   const [sam3MaskThreshold, setSam3MaskThreshold] = useState(0.5)
   const [sam3MaskFineness, setSam3MaskFineness] = useState(0.001)
-  const [vlmEnabled, setVlmEnabled] = useState(false)
-  const [vlmPrompt, setVlmPrompt] = useState('')
   const [dedupEnabled, setDedupEnabled] = useState(true)
   const [dedupThreshold, setDedupThreshold] = useState(0.95)
   const [minBlurScore, setMinBlurScore] = useState(100.0)
@@ -272,8 +270,6 @@ export function ProjectDetailPage() {
         setSam3Confidence(ai.sam3?.confidence_threshold ?? 0.5)
         setSam3MaskThreshold(ai.sam3?.mask_threshold ?? 0.5)
         setSam3MaskFineness(ai.sam3?.mask_fineness ?? 0.001)
-        setVlmEnabled(Boolean(ai.vlm?.enabled))
-        setVlmPrompt(ai.vlm?.filter_prompt || `Is this image relevant to ${(projData.target_labels || []).join(', ')}?`)
         setDedupEnabled(ai.dedup?.enabled ?? true)
         setDedupThreshold(ai.dedup?.threshold ?? 0.95)
         setMinBlurScore(ai.quality_filter?.min_blur_score ?? 100.0)
@@ -464,11 +460,6 @@ export function ProjectDetailPage() {
           confidence_threshold: sam3Confidence,
           mask_threshold: sam3MaskThreshold,
           mask_fineness: sam3MaskFineness,
-        },
-        vlm: {
-          enabled: vlmEnabled,
-          provider: 'gemini',
-          filter_prompt: vlmPrompt.trim(),
         },
         dedup: {
           enabled: dedupEnabled,
@@ -969,7 +960,7 @@ export function ProjectDetailPage() {
               <div>
                 <h3 className="text-sm font-semibold">AI Inference & Filtering Pipeline Settings</h3>
                 <p className="text-xs text-muted-foreground">
-                  Configure SAM 3.1 proposal thresholds, VLM relevance filtering, deduplication, and quality standards.
+                  Configure SAM 3.1 proposal thresholds, mask fineness, and deduplication settings.
                 </p>
               </div>
               <Button size="sm" onClick={handleSaveAiConfig} disabled={savingAiConfig} className="text-xs">
@@ -1064,34 +1055,13 @@ export function ProjectDetailPage() {
                 </div>
               </Card>
 
-              {/* VLM Filtering Settings */}
+              {/* Deduplication Settings */}
               <Card className="p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <SlidersIcon className="size-4 text-primary" />
-                    <h4 className="font-semibold text-sm">Vision-Language Model (VLM) Filtering</h4>
-                  </div>
-                  <Button
-                    type="button"
-                    variant={vlmEnabled ? 'default' : 'outline'}
-                    size="sm"
-                    className="h-7 text-xs"
-                    onClick={() => setVlmEnabled(!vlmEnabled)}
-                  >
-                    {vlmEnabled ? 'Enabled' : 'Disabled'}
-                  </Button>
+                <div className="flex items-center gap-2">
+                  <SlidersIcon className="size-4 text-primary" />
+                  <h4 className="font-semibold text-sm">Deduplication Settings</h4>
                 </div>
                 <div className="space-y-3 text-xs">
-                  <div className="space-y-1">
-                    <Label className="text-xs">Relevance Verification Prompt</Label>
-                    <Textarea
-                      rows={3}
-                      value={vlmPrompt}
-                      onChange={(e) => setVlmPrompt(e.target.value)}
-                      placeholder="e.g. Does this image clearly display the requested concept?"
-                      className="text-xs"
-                    />
-                  </div>
                   <div className="space-y-1 pt-1">
                     <div className="flex justify-between">
                       <Label className="text-xs">Deduplication Similarity Threshold</Label>
@@ -1105,6 +1075,9 @@ export function ProjectDetailPage() {
                       value={dedupThreshold}
                       onChange={(e) => setDedupThreshold(parseFloat(e.target.value))}
                     />
+                    <p className="text-[11px] text-muted-foreground">
+                      Visual similarity cutoff used to filter out duplicate or near-duplicate images across jobs.
+                    </p>
                   </div>
                 </div>
               </Card>
