@@ -1761,43 +1761,46 @@ export function ProjectDetailPage() {
 
       {/* Asset Preview Modal */}
       <Dialog open={Boolean(previewAsset)} onOpenChange={(open) => !open && setPreviewAsset(null)}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader>
-            <DialogTitle className="text-sm font-semibold truncate">
+        <DialogContent className="max-w-3xl w-[calc(100vw-2rem)] overflow-hidden">
+          <DialogHeader className="min-w-0 pr-8">
+            <DialogTitle
+              className="text-sm font-semibold truncate"
+              title={previewAsset?.file_path || 'Asset Inspector'}
+            >
               {previewAsset?.file_path || 'Asset Inspector'}
             </DialogTitle>
           </DialogHeader>
           {previewAsset && (
-            <div className="space-y-3">
-              <div className="rounded-lg border bg-black flex items-center justify-center max-h-[450px] overflow-hidden">
+            <div className="space-y-3 min-w-0">
+              <div className="rounded-lg border bg-black flex items-center justify-center h-[380px] sm:h-[420px] w-full overflow-hidden">
                 <img
                   src={previewAsset.thumbnail_url || `/api/v1/handoff/assets/${previewAsset.asset_id}/file`}
                   alt=""
-                  className="max-h-[450px] w-auto object-contain"
+                  className="max-h-full max-w-full object-contain"
                 />
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                <div className="p-2 border rounded bg-muted/20">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs min-w-0">
+                <div className="p-2 border rounded bg-bg-sunken min-w-0">
                   <span className="text-muted-foreground block text-[10px]">Source:</span>
-                  <span className="font-semibold uppercase">{previewAsset.source_type}</span>
+                  <span className="font-semibold uppercase block truncate">{previewAsset.source_type}</span>
                 </div>
-                <div className="p-2 border rounded bg-muted/20">
+                <div className="p-2 border rounded bg-bg-sunken min-w-0">
                   <span className="text-muted-foreground block text-[10px]">Dimensions:</span>
-                  <span className="font-mono font-semibold">{previewAsset.width || '?'} x {previewAsset.height || '?'}</span>
+                  <span className="font-mono font-semibold block truncate">{previewAsset.width || '?'} x {previewAsset.height || '?'}</span>
                 </div>
-                <div className="p-2 border rounded bg-muted/20">
+                <div className="p-2 border rounded bg-bg-sunken min-w-0">
                   <span className="text-muted-foreground block text-[10px]">Relevance:</span>
-                  <span className="font-semibold text-green-text">
+                  <span className="font-semibold text-green-text block truncate">
                     {previewAsset.relevance_score ? `${(previewAsset.relevance_score * 100).toFixed(0)}%` : 'Passed'}
                   </span>
                 </div>
-                <div className="p-2 border rounded bg-muted/20">
+                <div className="p-2 border rounded bg-bg-sunken min-w-0">
                   <span className="text-muted-foreground block text-[10px]">Status:</span>
-                  <Badge variant="outline" className="text-[10px]">{previewAsset.status}</Badge>
+                  <Badge variant="outline" className="text-[10px] max-w-full truncate">{previewAsset.status}</Badge>
                 </div>
-                <div className="p-2 border rounded bg-muted/20">
+                <div className="p-2 border rounded bg-bg-sunken min-w-0 col-span-2 sm:col-span-1">
                   <span className="text-muted-foreground block text-[10px]">Annotation:</span>
-                  <Badge variant={previewAsset.has_annotations ? "default" : "secondary"} className="text-[10px]">
+                  <Badge variant={previewAsset.has_annotations ? "default" : "secondary"} className="text-[10px] max-w-full truncate">
                     {previewAsset.has_annotations ? "SAM 3 Annotated" : "Pending"}
                   </Badge>
                 </div>
