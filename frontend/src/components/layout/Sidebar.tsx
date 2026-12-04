@@ -54,24 +54,24 @@ export function Sidebar() {
   ]
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col justify-between border-r bg-card px-3 py-4">
+    <aside className="flex h-full w-64 shrink-0 flex-col justify-between border-r border-line-subtlest bg-bg-sunken px-3 py-4">
       <div className="space-y-4">
         {/* Brand Header */}
         <div className="px-2 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+            <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-txt-button-invert shadow-sm">
               <LayersIcon className="size-4" />
             </div>
             <div>
-              <span className="font-extrabold text-base tracking-tight text-foreground block leading-tight">
+              <span className="font-extrabold text-base tracking-tight text-txt block leading-tight">
                 DataNexus
               </span>
-              <span className="text-[10px] text-muted-foreground font-medium block leading-tight">
+              <span className="text-[10px] text-txt-subtler font-medium block leading-tight">
                 AI Data Platform
               </span>
             </div>
           </div>
-          <span className="text-[10px] bg-primary/10 text-primary px-1.5 py-0.5 rounded font-mono font-bold">
+          <span className="text-[10px] bg-primary-lightest text-primary-text px-1.5 py-0.5 rounded font-mono font-bold">
             v1.0
           </span>
         </div>
@@ -96,8 +96,8 @@ export function Sidebar() {
                 end={item.end}
                 className={({ isActive }) =>
                   cn(
-                    'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-all hover:bg-accent hover:text-accent-foreground',
-                    isActive && 'bg-primary/10 text-primary font-semibold'
+                    'flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-txt-subtler transition-all hover:bg-bg-surface hover:text-txt',
+                    isActive && 'bg-primary-lightest text-primary-text border border-line-primary font-semibold'
                   )
                 }
               >
@@ -110,11 +110,11 @@ export function Sidebar() {
       </div>
 
       {/* Footer Profile & Logout */}
-      <div className="border-t pt-3 space-y-2">
+      <div className="border-t border-line-subtlest pt-3 space-y-2">
         {user ? (
-          <div className="rounded-md bg-accent/40 p-2.5 flex items-center justify-between">
+          <div className="rounded-md bg-bg-surface border border-line-subtlest p-2.5 flex items-center justify-between">
             <div className="overflow-hidden">
-              <p className="text-xs font-semibold text-foreground truncate">{user.username}</p>
+              <p className="text-xs font-semibold text-txt truncate">{user.username}</p>
               <Badge variant="outline" className="text-[9px] px-1 py-0 font-mono mt-0.5">
                 {user.role}
               </Badge>
@@ -122,7 +122,7 @@ export function Sidebar() {
             <Button
               variant="ghost"
               size="icon"
-              className="size-7 text-muted-foreground hover:text-destructive"
+              className="size-7 text-txt-subtler hover:text-red-text"
               onClick={logout}
               title="Sign Out"
             >
@@ -130,9 +130,9 @@ export function Sidebar() {
             </Button>
           </div>
         ) : (
-          <div className="text-[11px] text-muted-foreground px-2 flex items-center justify-between">
+          <div className="text-[11px] text-txt-subtler px-2 flex items-center justify-between">
             <span>System Active</span>
-            <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="size-2 rounded-full bg-green animate-pulse" />
           </div>
         )}
       </div>

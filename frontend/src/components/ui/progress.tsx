@@ -7,7 +7,7 @@ function Progress({
 }: React.ComponentProps<'div'> & { value?: number }) {
   return (
     <div
-      className={cn('relative h-2 w-full overflow-hidden rounded-full bg-secondary', className)}
+      className={cn('relative h-2 w-full overflow-hidden rounded-full bg-bg-grey-200', className)}
       {...props}
     >
       <div

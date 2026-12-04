@@ -21,7 +21,7 @@ function TableBody({ className, ...props }: React.ComponentProps<'tbody'>) {
 function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
   return (
     <tr
-      className={cn('border-b transition-colors hover:bg-muted/50 data-[state=selected]:bg-muted', className)}
+      className={cn('border-b border-line-subtlest bg-bg-surface transition-colors hover:bg-bg-grey-100 data-[state=selected]:bg-primary-lightest', className)}
       {...props}
     />
   )
@@ -31,7 +31,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
   return (
     <th
       className={cn(
-        'h-10 px-2 text-left align-middle font-medium text-muted-foreground whitespace-nowrap',
+        'h-10 bg-bg-sunken px-2 text-left align-middle font-medium text-txt-subtler whitespace-nowrap',
         className,
       )}
       {...props}
@@ -40,7 +40,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
 }
 
 function TableCell({ className, ...props }: React.ComponentProps<'td'>) {
-  return <td className={cn('p-2 align-middle whitespace-nowrap', className)} {...props} />
+  return <td className={cn('p-2 align-middle text-txt-subtle whitespace-nowrap', className)} {...props} />
 }
 
 export { Table, TableHeader, TableBody, TableRow, TableHead, TableCell }
