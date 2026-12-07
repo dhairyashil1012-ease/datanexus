@@ -27,9 +27,9 @@ logger = logging.getLogger(__name__)
 
 CANONICAL_SOURCE_ORDER: list[SourceType] = [
     SourceType.WEB,            # 1
-    SourceType.ROBOFLOW,       # 2
-    SourceType.OPEN_IMAGES,    # 3
-    SourceType.KAGGLE,         # 4
+    SourceType.KAGGLE,         # 2
+    SourceType.ROBOFLOW,       # 3
+    SourceType.OPEN_IMAGES,    # 4
     SourceType.NAS_SHARE,      # 5
     SourceType.COCO,           # 6
     SourceType.PASCAL_VOC,     # 7

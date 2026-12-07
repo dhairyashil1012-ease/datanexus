@@ -30,6 +30,7 @@ from app.curation.connectors.base import (
     RawAssetDraft,
     ShouldStopFn,
     SourceItem,
+    exclusive_cache_lock,
     register_connector,
 )
 from app.core.config import get_settings
@@ -122,7 +123,12 @@ class KaggleConnector:
             )
         raw = sorted(
             filtered_raw,
-            key=lambda ds: (not self._is_image_related(ds), int(getattr(ds, "totalBytes", 0) or 0)),
+            key=lambda ds: (
+                not self._is_image_related(ds),
+                not getattr(ds, "_from_vision_query", False),
+                self._looks_tabular_slug(str(getattr(ds, "ref", ""))),
+                int(getattr(ds, "totalBytes", 0) or 0),
+            ),
         )
 
         items = []
@@ -144,6 +150,11 @@ class KaggleConnector:
         return any(getattr(t, "ref", None) in _IMAGE_RELATED_TAGS for t in (getattr(ds, "tags", None) or []))
 
     @staticmethod
+    def _looks_tabular_slug(ref: str) -> bool:
+        lowered = ref.lower()
+        return any(tok in lowered for tok in ("csv", "shows", "movies", "reviews", "price", "prices", "sales", "tweets"))
+
+    @staticmethod
     def _search_with_singular_fallback(kaggle_pkg, query: str) -> list:
         """Kaggle's dataset search matches literally rather than stemmed —
         e.g. "red shirts" returns 0 datasets while "red shirt" returns 11 for
@@ -151,10 +162,34 @@ class KaggleConnector:
         singularized form of the last word before giving up, so a plural
         user query doesn't silently starve this source of every candidate."""
         try:
-            raw = kaggle_pkg.api.dataset_list(search=query, file_type="all")
+            raw = kaggle_pkg.api.dataset_list(search=query, file_type="all") or []
         except Exception as e:
             logger.warning(f"Kaggle search failed for {query!r}: {e}")
-            return []
+            raw = []
+
+        # Also query "<query> image dataset" / "<query> object detection" so generic terms
+        # like "TV" or "phone" don't get crowded out by CSV/tabular spreadsheets.
+        seen_refs = {str(getattr(d, "ref", "")) for d in raw}
+        extra_hits: list = []
+        for suffix in ("images", "object detection"):
+            if suffix in query.lower():
+                continue
+            try:
+                sub = kaggle_pkg.api.dataset_list(search=f"{query} {suffix}", file_type="all") or []
+                for d in sub:
+                    ref = str(getattr(d, "ref", ""))
+                    if ref and ref not in seen_refs:
+                        seen_refs.add(ref)
+                        try:
+                            setattr(d, "_from_vision_query", True)
+                        except Exception:
+                            pass
+                        extra_hits.append(d)
+            except Exception:
+                pass
+        if extra_hits:
+            raw = [*extra_hits, *raw]
+
         if raw:
             return raw
 
@@ -233,36 +268,45 @@ class KaggleConnector:
 
     def _download_dataset_archive(self, slug: str, shared_kaggle_cache: Path) -> Path:
         """Download dataset keeping .zip intact when possible (`unzip=False`),
-        falling back to `kagglehub.dataset_download()`."""
+        falling back to `kagglehub.dataset_download()`. Uses an exclusive per-slug
+        lock so concurrent workers never download or read a half-written archive."""
         zip_cache_dir = shared_kaggle_cache / "archives" / slug.replace("/", "__")
-        existing_zips = list(zip_cache_dir.glob("*.zip")) if zip_cache_dir.exists() else []
+        existing_zips = [z for z in zip_cache_dir.glob("*.zip") if z.stat().st_size > 0] if zip_cache_dir.exists() else []
         if existing_zips:
             return zip_cache_dir
 
-        try:
-            import kaggle as kaggle_pkg
-
-            k_key = os.environ.get("KAGGLE_KEY")
-            k_tok = os.environ.get("KAGGLE_API_TOKEN")
-            if k_key and not k_tok:
-                os.environ["KAGGLE_API_TOKEN"] = k_key
-            elif k_tok and not k_key:
-                os.environ["KAGGLE_KEY"] = k_tok
-
-            kaggle_pkg.api.authenticate()
-            zip_cache_dir.mkdir(parents=True, exist_ok=True)
-            kaggle_pkg.api.dataset_download_files(slug, path=str(zip_cache_dir), unzip=False, quiet=True)
-            if any(zip_cache_dir.rglob("*.zip")):
+        lock_dir = shared_kaggle_cache / "locks"
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = lock_dir / f"{slug.replace('/', '__')}.lock"
+        with exclusive_cache_lock(lock_path):
+            existing_zips = [z for z in zip_cache_dir.glob("*.zip") if z.stat().st_size > 0] if zip_cache_dir.exists() else []
+            if existing_zips:
                 return zip_cache_dir
-        except (Exception, SystemExit) as e:
-            logger.debug(f"Kaggle API unzip=False unavailable for {slug}, falling back to kagglehub: {e}")
 
-        import kagglehub
+            try:
+                import kaggle as kaggle_pkg
 
-        try:
-            return Path(kagglehub.dataset_download(slug))
-        except Exception as e:
-            raise self._classify_error(e, slug)
+                k_key = os.environ.get("KAGGLE_KEY")
+                k_tok = os.environ.get("KAGGLE_API_TOKEN")
+                if k_key and not k_tok:
+                    os.environ["KAGGLE_API_TOKEN"] = k_key
+                elif k_tok and not k_key:
+                    os.environ["KAGGLE_KEY"] = k_tok
+
+                kaggle_pkg.api.authenticate()
+                zip_cache_dir.mkdir(parents=True, exist_ok=True)
+                kaggle_pkg.api.dataset_download_files(slug, path=str(zip_cache_dir), unzip=False, quiet=True)
+                if any(zip_cache_dir.rglob("*.zip")):
+                    return zip_cache_dir
+            except (Exception, SystemExit) as e:
+                logger.debug(f"Kaggle API unzip=False unavailable for {slug}, falling back to kagglehub: {e}")
+
+            import kagglehub
+
+            try:
+                return Path(kagglehub.dataset_download(slug))
+            except Exception as e:
+                raise self._classify_error(e, slug)
 
     def _stream_zips_lazily(
         self,
@@ -434,6 +478,17 @@ class KaggleConnector:
                     continue
 
             ann_path = self._find_annotation(src_img, root)
+            ann_fmt = self._guess_annotation_format(ann_path)
+            classes: list[str] = []
+            if ann_fmt == "yolo_txt" and ann_path is not None:
+                from app.curation.services.format_conversion import load_yolo_class_names
+
+                classes = (
+                    load_yolo_class_names(ann_path.parent)
+                    or load_yolo_class_names(ann_path.parent.parent)
+                    or load_yolo_class_names(root)
+                    or []
+                )
             metadata = {"original_path": str(rel_path)}
             if admission is not None:
                 metadata["candidate_reservation_id"] = str(admission.reservation_id)
@@ -448,9 +503,10 @@ class KaggleConnector:
                 local_tmp_path=src_img,
                 original_name=src_img.name,
                 annotation_tmp_path=ann_path,
-                annotation_format=self._guess_annotation_format(ann_path),
+                annotation_format=ann_fmt,
                 width=w,
                 height=h,
+                classes=classes,
                 metadata=metadata,
             )
             on_progress({"checkpoint": {"walk_index": i + 1}, "downloaded": 1})

@@ -83,32 +83,8 @@ class ExportService:
         images_dir = staging_dir / "images"
         images_dir.mkdir(exist_ok=True)
 
-        if export_format in (ExportFormat.RAW, "raw"):
-            count = self._build_raw(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.YOLO, "yolo"):
-            count = self._build_yolo(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.COCO, "coco"):
-            count = self._build_coco(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.VOC, "voc"):
-            count = self._build_voc(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.COCO_SEG, "coco_seg"):
-            count = self._build_coco_seg(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.YOLO_SEG, "yolo_seg"):
-            count = self._build_yolo_seg(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.SEMANTIC_MASK, "semantic_mask"):
-            count = self._build_semantic_mask(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.CLASSIFICATION, "classification"):
-            count = self._build_classification(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.OCR, "ocr"):
-            count = self._build_ocr(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.KEYPOINT, "keypoint"):
-            count = self._build_keypoint(assets, staging_dir, images_dir, on_progress)
-        elif export_format in (ExportFormat.LABELME, "labelme"):
-            count = self._build_labelme(assets, staging_dir, images_dir, on_progress)
-        elif str(export_format).lower() in ("xanylabeling", "xanylabeling_verification", "verification"):
-            count = self._build_xanylabeling_verification(assets, staging_dir, on_progress)
-        else:
-            raise ValueError(f"Unknown export format: {export_format}")
+        # All tasks and export formats output unified X-AnyLabeling JSON sidecars only.
+        count = self._build_xanylabeling_verification(assets, staging_dir, on_progress)
 
         self._zip_dir(staging_dir, zip_path)
         shutil.rmtree(staging_dir, ignore_errors=True)

@@ -40,7 +40,15 @@ SOURCE_PROFILES: dict[SourceType, SourceProfile] = {
         domain_kind="general",
         domain_keywords=frozenset(),
         estimated_archive_gb=0.0,
-        base_reliability=0.95,
+        base_reliability=0.97,
+        ocr_capable=True,
+    ),
+    SourceType.KAGGLE: SourceProfile(
+        source_type=SourceType.KAGGLE,
+        domain_kind="general",
+        domain_keywords=frozenset(),
+        estimated_archive_gb=0.0,  # lazy batch extraction
+        base_reliability=1.15,     # highest weightage for high-yield Kaggle datasets
         ocr_capable=True,
     ),
     SourceType.ROBOFLOW: SourceProfile(
@@ -48,7 +56,7 @@ SOURCE_PROFILES: dict[SourceType, SourceProfile] = {
         domain_kind="general",
         domain_keywords=frozenset(),
         estimated_archive_gb=0.0,
-        base_reliability=0.92,
+        base_reliability=1.10,     # high weightage for labeled Roboflow datasets
         ocr_capable=True,
     ),
     SourceType.OPEN_IMAGES: SourceProfile(
@@ -56,15 +64,7 @@ SOURCE_PROFILES: dict[SourceType, SourceProfile] = {
         domain_kind="general",
         domain_keywords=frozenset(),
         estimated_archive_gb=0.0,
-        base_reliability=0.88,
-        ocr_capable=True,
-    ),
-    SourceType.KAGGLE: SourceProfile(
-        source_type=SourceType.KAGGLE,
-        domain_kind="general",
-        domain_keywords=frozenset(),
-        estimated_archive_gb=0.5,  # lazy batch extraction
-        base_reliability=0.85,
+        base_reliability=0.91,
         ocr_capable=True,
     ),
     SourceType.NAS_SHARE: SourceProfile(
@@ -72,7 +72,7 @@ SOURCE_PROFILES: dict[SourceType, SourceProfile] = {
         domain_kind="general",
         domain_keywords=frozenset(),
         estimated_archive_gb=0.0,
-        base_reliability=0.90,
+        base_reliability=0.88,
         ocr_capable=True,
     ),
     SourceType.YOUTUBE: SourceProfile(

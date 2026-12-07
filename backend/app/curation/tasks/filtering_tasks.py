@@ -378,21 +378,21 @@ def relevance_filter_batch(self, job_id: str, asset_ids: list[str]) -> dict:
             if job is None:
                 return {"passed": 0, "rejected": 0, "review_pending": 0, "retry_pending": 0}
 
+            from app.curation.services.threshold_utils import resolve_job_relevance_threshold
+
             query = job.query
             job_cfg = getattr(job, "config", None) or {}
-            raw_threshold = (
-                job_cfg.get("relevance_threshold")
-                if "relevance_threshold" in job_cfg
-                else job_cfg.get("yolo_world_conf_threshold")
-            )
-            if raw_threshold is None:
-                raw_threshold = 0.40
-            try:
-                threshold = float(raw_threshold)
-                if not (0.0 <= threshold <= 1.0):
-                    threshold = 0.40
-            except (TypeError, ValueError):
-                threshold = 0.40
+            proj_ai = None
+            if getattr(job, "project_id", None):
+                try:
+                    from app.project.models import Project
+
+                    proj = db.query(Project).filter(Project.id == job.project_id).first()
+                    if proj and isinstance(proj.ai_config, dict):
+                        proj_ai = dict(proj.ai_config)
+                except Exception:
+                    pass
+            threshold = resolve_job_relevance_threshold(job_cfg, proj_ai, default=0.40)
 
             items: list[tuple[str, str, str | None]] = []
             for asset_id_str in asset_ids:

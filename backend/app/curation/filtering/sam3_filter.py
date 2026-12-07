@@ -253,6 +253,7 @@ class Sam3Verifier:
         need_masks: bool = True,
         need_boxes: bool = True,
         min_score: float = 0.0,
+        mask_threshold: float = 0.5,
     ) -> dict[str, Any]:
         """Runs SAM 3 inference for a single concept prompt.
 
@@ -330,6 +331,11 @@ class Sam3Verifier:
                     if need_masks and "pred_masks" in outputs:
                         from torch.nn.functional import interpolate
 
+                        try:
+                            m_thresh = max(0.01, min(0.99, float(mask_threshold)))
+                        except (TypeError, ValueError):
+                            m_thresh = 0.5
+
                         out_masks = outputs["pred_masks"][keep] if keep is not None else outputs["pred_masks"].reshape(-1, *outputs["pred_masks"].shape[-2:])
                         if out_masks.numel() > 0:
                             img_h = state["original_height"]
@@ -340,7 +346,7 @@ class Sam3Verifier:
                                 mode="bilinear",
                                 align_corners=False,
                             ).sigmoid()
-                            masks_t = out_masks > 0.5
+                            masks_t = out_masks > m_thresh
                         else:
                             masks_t = out_masks.bool()
             else:
@@ -348,6 +354,13 @@ class Sam3Verifier:
                 scores_t = output.get("scores")
                 boxes_t = output.get("boxes") if need_boxes else None
                 masks_t = output.get("masks") if need_masks else None
+                if min_score > 0.0 and scores_t is not None and len(scores_t) > 0:
+                    keep_fb = scores_t >= min_score
+                    scores_t = scores_t[keep_fb]
+                    if boxes_t is not None:
+                        boxes_t = boxes_t[keep_fb]
+                    if masks_t is not None:
+                        masks_t = masks_t[keep_fb]
 
             if scores_t is not None and len(scores_t) > 0:
                 scores_np = scores_t.detach().float().cpu().numpy()

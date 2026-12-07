@@ -131,3 +131,37 @@ def boxes_to_coco_annotations(
         )
         ann_id += 1
     return anns, ann_id
+
+
+def load_yolo_class_names(base_dir: Path | None) -> list[str] | None:
+    """Read ordered class names from YOLO dataset metadata (data.yaml/data.yml or classes.txt)."""
+    if base_dir is None or not base_dir.exists():
+        return None
+    for yaml_name in ("data.yaml", "data.yml"):
+        yp = base_dir / yaml_name
+        if yp.is_file():
+            try:
+                import yaml
+
+                data = yaml.safe_load(yp.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and "names" in data:
+                    names = data["names"]
+                    if isinstance(names, list):
+                        return [str(n).strip() for n in names]
+                    if isinstance(names, dict):
+                        return [
+                            str(names[k]).strip()
+                            for k in sorted(names.keys(), key=lambda x: int(x))
+                        ]
+            except Exception:
+                pass
+    ctxt = base_dir / "classes.txt"
+    if ctxt.is_file():
+        try:
+            lines = [line.strip() for line in ctxt.read_text(encoding="utf-8").splitlines() if line.strip()]
+            if lines:
+                return lines
+        except Exception:
+            pass
+    return None
+

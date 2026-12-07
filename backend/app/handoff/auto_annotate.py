@@ -32,6 +32,7 @@ from app.utils.xanylabeling_validator import (
 from app.curation.db.session import SessionLocal
 from app.curation.db.models.asset import Asset
 from app.curation.db.models.job import Job
+from app.curation.services.threshold_utils import resolve_auto_annotate_thresholds
 from app.curation.storage import asset_files
 from app.curation.filtering.sam3_filter import Sam3Verifier
 from app.annotation.models import Dataset, DatasetDirectory, DatasetFile
@@ -209,6 +210,363 @@ def _resolve_taxonomy_labels(proj: Optional[Project], job: Job) -> List[str]:
     return labels or ["object"]
 
 
+_SAFE_DATASET_ALIASES: Dict[str, tuple[str, ...]] = {
+    "ball": (
+        "sports ball", "soccer ball", "football", "basketball",
+        "tennis ball", "volleyball", "baseball", "cricket ball", "golf ball",
+    ),
+    "airplane": ("aeroplane",),
+    "aeroplane": ("airplane",),
+    "motorcycle": ("motorbike",),
+    "motorbike": ("motorcycle",),
+    "tv": ("tvmonitor", "television"),
+    "tvmonitor": ("tv", "television"),
+    "couch": ("sofa",),
+    "sofa": ("couch",),
+    "potted plant": ("pottedplant",),
+    "pottedplant": ("potted plant",),
+    "dining table": ("diningtable",),
+    "diningtable": ("dining table",),
+    "person": ("pedestrian",),
+    "pedestrian": ("person",),
+}
+
+
+def _norm_label(text: str) -> str:
+    """Normalize a label string to lowercase single-spaced words."""
+    cleaned = re.sub(r"[_/\-]+", " ", str(text or "").strip().lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _singular_phrase(norm_text: str) -> str:
+    from app.curation.connectors.query_terms import singularize
+
+    parts = norm_text.split()
+    if not parts:
+        return ""
+    return " ".join([*parts[:-1], singularize(parts[-1])])
+
+
+def _build_taxonomy_entries(
+    proj: Optional[Project],
+    taxonomy_labels: List[str],
+) -> List[Dict[str, Any]]:
+    """Build normalized match sets for every project taxonomy class."""
+    taxonomy_items = (proj.label_taxonomy or []) if proj else []
+    entries: List[Dict[str, Any]] = []
+
+    for idx, name in enumerate(taxonomy_labels):
+        raw_terms = [name]
+        for item in taxonomy_items:
+            if isinstance(item, dict) and str(item.get("name", "")).strip() == name:
+                for key in ("synonyms", "prompts"):
+                    vals = item.get(key) or []
+                    if isinstance(vals, list):
+                        raw_terms.extend(str(v).strip() for v in vals if v and str(v).strip())
+                break
+
+        aliases: set[str] = set()
+        for term in raw_terms:
+            norm = _norm_label(term)
+            if not norm:
+                continue
+            aliases.add(norm)
+            aliases.add(_singular_phrase(norm))
+            for extra in _SAFE_DATASET_ALIASES.get(norm, ()) + _SAFE_DATASET_ALIASES.get(_singular_phrase(norm), ()):
+                aliases.add(extra)
+                aliases.add(_singular_phrase(extra))
+
+        entries.append({"id": idx, "name": name, "aliases": aliases})
+    return entries
+
+
+def _map_source_class(
+    raw_label: str,
+    taxonomy_entries: List[Dict[str, Any]],
+) -> Optional[tuple[int, str]]:
+    """Strictly map a source annotation class name to a project taxonomy class.
+
+    Returns (cls_id, taxonomy_name), or None if no project class matches.
+    Never guesses or falls back to taxonomy_labels[0].
+    """
+    norm = _norm_label(raw_label)
+    if not norm or norm.isdigit():
+        return None
+    sing = _singular_phrase(norm)
+    for entry in taxonomy_entries:
+        if norm in entry["aliases"] or sing in entry["aliases"]:
+            return int(entry["id"]), str(entry["name"])
+    return None
+
+
+def _resolve_source_classes(asset_obj: Asset) -> List[str]:
+    """Return usable non-numeric class names stored on an Asset, or [] if untrusted/absent."""
+    src_type = getattr(asset_obj, "source_type", None)
+    src_type_val = src_type.value if hasattr(src_type, "value") else str(src_type or "")
+    # DAVIS annotations use video sequence names (e.g. 'kid-football', 'boxing-fisheye')
+    # where unrelated foreground objects share the same sequence label.
+    if src_type_val.lower() == "davis":
+        return []
+
+    raw_classes = list(getattr(asset_obj, "classes", None) or [])
+    cleaned = [str(c).strip() for c in raw_classes if c is not None and str(c).strip()]
+    if not cleaned:
+        meta = getattr(asset_obj, "asset_metadata", None) or {}
+        if isinstance(meta, dict) and isinstance(meta.get("source_labels"), list):
+            cleaned = [str(c).strip() for c in meta["source_labels"] if c is not None and str(c).strip()]
+    if not cleaned or all(c.isdigit() for c in cleaned):
+        return []
+    return cleaned
+
+
+def _append_mapped_annotation(
+    *,
+    cls_id: int,
+    lbl_name: str,
+    img_w: int,
+    img_h: int,
+    task_type: str,
+    seg_tasks: tuple[str, ...],
+    label_lines: List[str],
+    shapes: List[Dict[str, Any]],
+    cls_flags: Dict[str, Any],
+    polygon_pts: Optional[List[List[float]]] = None,
+    bbox_xyxy: Optional[tuple[float, float, float, float]] = None,
+) -> None:
+    """Append a normalized annotation shape/line only when geometry matches the task contract."""
+    if task_type in ("CLASSIFICATION", "IMAGE_CLASSIFICATION"):
+        if str(cls_id) not in label_lines:
+            label_lines.append(str(cls_id))
+            cls_flags[lbl_name] = True
+        return
+
+    if task_type in seg_tasks:
+        # Strict segmentation contract: require genuine polygon vertices (>=3), never convert bboxes.
+        if not polygon_pts or len(polygon_pts) < 3:
+            return
+        clamped = [
+            [round(max(0.0, min(float(img_w), float(px))), 2), round(max(0.0, min(float(img_h), float(py))), 2)]
+            for px, py in polygon_pts
+        ]
+        norm_coords = []
+        for px, py in clamped:
+            norm_coords.append(f"{px / img_w:.6f}")
+            norm_coords.append(f"{py / img_h:.6f}")
+        label_lines.append(f"{cls_id} " + " ".join(norm_coords))
+        shapes.append({
+            "label": lbl_name,
+            "score": 1.0,
+            "points": clamped,
+            "group_id": None,
+            "description": "Source segmentation polygon",
+            "shape_type": "polygon",
+            "flags": {},
+            "mask": None,
+        })
+        return
+
+    if bbox_xyxy is None and polygon_pts and len(polygon_pts) >= 3:
+        xs = [float(p[0]) for p in polygon_pts]
+        ys = [float(p[1]) for p in polygon_pts]
+        bbox_xyxy = (min(xs), min(ys), max(xs), max(ys))
+    if bbox_xyxy is None:
+        return
+
+    x0, y0, x1, y1 = bbox_xyxy
+    x0 = max(0.0, min(float(img_w), float(x0)))
+    y0 = max(0.0, min(float(img_h), float(y0)))
+    x1 = max(0.0, min(float(img_w), float(x1)))
+    y1 = max(0.0, min(float(img_h), float(y1)))
+    bw, bh = x1 - x0, y1 - y0
+    if bw <= 1.0 or bh <= 1.0:
+        return
+    xc = (x0 + bw / 2.0) / img_w
+    yc = (y0 + bh / 2.0) / img_h
+    wn = bw / img_w
+    hn = bh / img_h
+
+    if task_type in ("OCR", "TEXT_RECOGNITION"):
+        pts = [
+            [round(x0, 2), round(y0, 2)],
+            [round(x1, 2), round(y0, 2)],
+            [round(x1, 2), round(y1, 2)],
+            [round(x0, 2), round(y1, 2)],
+        ]
+        label_lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {wn:.6f} {hn:.6f}")
+        shapes.append({
+            "label": lbl_name,
+            "score": 1.0,
+            "points": pts,
+            "group_id": None,
+            "description": "Source text bounding region",
+            "shape_type": "polygon",
+            "flags": {"text": lbl_name},
+            "mask": None,
+        })
+    else:
+        label_lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {wn:.6f} {hn:.6f}")
+        shapes.append({
+            "label": lbl_name,
+            "score": 1.0,
+            "points": [[round(x0, 2), round(y0, 2)], [round(x1, 2), round(y1, 2)]],
+            "group_id": None,
+            "description": "Source annotation",
+            "shape_type": "rectangle",
+            "flags": {},
+            "mask": None,
+        })
+
+
+def _extract_source_annotations(
+    asset_obj: Asset,
+    local_lbl_path: Path,
+    img_w: int,
+    img_h: int,
+    task_type: str,
+    seg_tasks: tuple[str, ...],
+    taxonomy_entries: List[Dict[str, Any]],
+) -> tuple[List[str], List[Dict[str, Any]], Dict[str, Any], bool]:
+    """Extract and validate pre-existing source annotations mapped strictly to project taxonomy."""
+    label_lines: List[str] = []
+    shapes: List[Dict[str, Any]] = []
+    cls_flags: Dict[str, Any] = {}
+
+    src_type = getattr(asset_obj, "source_type", None)
+    src_type_val = src_type.value if hasattr(src_type, "value") else str(src_type or "")
+    if src_type_val.lower() == "davis":
+        return label_lines, shapes, cls_flags, False
+
+    raw_text = local_lbl_path.read_text(encoding="utf-8", errors="replace").strip()
+    if not raw_text:
+        return label_lines, shapes, cls_flags, False
+
+    suffix = local_lbl_path.suffix.lower()
+    ann_fmt = getattr(asset_obj, "annotation_format", None)
+    ann_fmt_val = (ann_fmt.value if hasattr(ann_fmt, "value") else str(ann_fmt or "")).lower()
+
+    # 1. JSON source (support COCO JSON; ignore previously auto-generated X-AnyLabeling JSON)
+    if suffix == ".json" or raw_text.startswith("{"):
+        try:
+            payload = json.loads(raw_text)
+        except Exception:
+            return label_lines, shapes, cls_flags, False
+        if isinstance(payload, dict) and "annotations" in payload and "categories" in payload:
+            cat_map = {
+                c.get("id"): str(c.get("name", ""))
+                for c in (payload.get("categories") or [])
+                if isinstance(c, dict)
+            }
+            for ann in payload.get("annotations") or []:
+                if not isinstance(ann, dict):
+                    continue
+                raw_cat = cat_map.get(ann.get("category_id"), "")
+                mapped = _map_source_class(raw_cat, taxonomy_entries)
+                if mapped is None:
+                    continue
+                cls_id, lbl_name = mapped
+                poly_pts: Optional[List[List[float]]] = None
+                seg_data = ann.get("segmentation")
+                if isinstance(seg_data, list) and seg_data:
+                    best_poly = max((p for p in seg_data if isinstance(p, list)), key=len, default=[])
+                    if len(best_poly) >= 6 and len(best_poly) % 2 == 0:
+                        poly_pts = [
+                            [float(best_poly[k]), float(best_poly[k + 1])]
+                            for k in range(0, len(best_poly), 2)
+                        ]
+                bbox_xyxy = None
+                raw_bbox = ann.get("bbox")
+                if isinstance(raw_bbox, list) and len(raw_bbox) >= 4:
+                    bx, by, bw, bh = (float(raw_bbox[0]), float(raw_bbox[1]), float(raw_bbox[2]), float(raw_bbox[3]))
+                    bbox_xyxy = (bx, by, bx + bw, by + bh)
+                _append_mapped_annotation(
+                    cls_id=cls_id, lbl_name=lbl_name, img_w=img_w, img_h=img_h,
+                    task_type=task_type, seg_tasks=seg_tasks,
+                    label_lines=label_lines, shapes=shapes, cls_flags=cls_flags,
+                    polygon_pts=poly_pts, bbox_xyxy=bbox_xyxy,
+                )
+        return label_lines, shapes, cls_flags, bool(label_lines or cls_flags)
+
+    # 2. Pascal VOC XML source (bounding-box only; skipped automatically for seg_tasks)
+    if suffix == ".xml" or ann_fmt_val == "voc_xml" or raw_text.startswith("<"):
+        if task_type in seg_tasks:
+            return label_lines, shapes, cls_flags, False
+        try:
+            from app.curation.services.format_conversion import parse_voc_xml
+
+            _, _, boxes = parse_voc_xml(local_lbl_path)
+            for box in boxes:
+                mapped = _map_source_class(box.class_name, taxonomy_entries)
+                if mapped is None:
+                    continue
+                cls_id, lbl_name = mapped
+                _append_mapped_annotation(
+                    cls_id=cls_id, lbl_name=lbl_name, img_w=img_w, img_h=img_h,
+                    task_type=task_type, seg_tasks=seg_tasks,
+                    label_lines=label_lines, shapes=shapes, cls_flags=cls_flags,
+                    bbox_xyxy=(box.xmin, box.ymin, box.xmax, box.ymax),
+                )
+        except Exception:
+            pass
+        return label_lines, shapes, cls_flags, bool(label_lines or cls_flags)
+
+    # 3. YOLO txt source (requires non-numeric Asset.classes mapping to avoid mislabeling)
+    source_classes = _resolve_source_classes(asset_obj)
+    if not source_classes:
+        return label_lines, shapes, cls_flags, False
+
+    for line in raw_text.splitlines():
+        parts = line.strip().split()
+        if len(parts) < 5:
+            continue
+        try:
+            src_cls_idx = int(float(parts[0]))
+        except (TypeError, ValueError):
+            continue
+        if not (0 <= src_cls_idx < len(source_classes)):
+            continue
+        mapped = _map_source_class(source_classes[src_cls_idx], taxonomy_entries)
+        if mapped is None:
+            continue
+        cls_id, lbl_name = mapped
+
+        # YOLO-seg polygon format: cls x1 y1 x2 y2 x3 y3 ... (>= 3 points => >= 7 tokens)
+        if len(parts) >= 7 and (len(parts) - 1) % 2 == 0:
+            try:
+                coords = [float(v) for v in parts[1:]]
+                poly_pts = [
+                    [coords[k] * img_w, coords[k + 1] * img_h]
+                    for k in range(0, len(coords), 2)
+                ]
+                _append_mapped_annotation(
+                    cls_id=cls_id, lbl_name=lbl_name, img_w=img_w, img_h=img_h,
+                    task_type=task_type, seg_tasks=seg_tasks,
+                    label_lines=label_lines, shapes=shapes, cls_flags=cls_flags,
+                    polygon_pts=poly_pts,
+                )
+            except (TypeError, ValueError):
+                continue
+        elif len(parts) == 5:
+            # Box-only YOLO line: skip in segmentation tasks so SAM 3 produces real masks
+            if task_type in seg_tasks:
+                continue
+            try:
+                xc, yc, bw, bh = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
+                x0 = (xc - bw / 2.0) * img_w
+                y0 = (yc - bh / 2.0) * img_h
+                x1 = (xc + bw / 2.0) * img_w
+                y1 = (yc + bh / 2.0) * img_h
+                _append_mapped_annotation(
+                    cls_id=cls_id, lbl_name=lbl_name, img_w=img_w, img_h=img_h,
+                    task_type=task_type, seg_tasks=seg_tasks,
+                    label_lines=label_lines, shapes=shapes, cls_flags=cls_flags,
+                    bbox_xyxy=(x0, y0, x1, y1),
+                )
+            except (TypeError, ValueError):
+                continue
+
+    return label_lines, shapes, cls_flags, bool(label_lines or cls_flags)
+
+
 def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, Any]:
     db = SessionLocal()
     shared_nas = _SharedNasSession()
@@ -220,44 +578,32 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
         if not job or not dataset:
             raise ValueError(f"Job {job_id_str} or Dataset {dataset_id} not found")
 
-        # Resolve task type and AI thresholds from parent project (defaults to OBJECT_DETECTION)
+        # Resolve task type and AI thresholds from parent project & job config
         task_type = "OBJECT_DETECTION"
-        conf_threshold = 0.30
-        mask_fineness = 0.001
         proj = None
         if job.project_id:
             proj = db.query(Project).filter(Project.id == job.project_id).first()
-            if proj:
-                if proj.task_type:
-                    task_type = proj.task_type.upper().strip()
-                sam3_cfg = (proj.ai_config or {}).get("sam3", {})
-                if isinstance(sam3_cfg, dict):
-                    if sam3_cfg.get("confidence_threshold") is not None:
-                        try:
-                            conf_threshold = float(sam3_cfg["confidence_threshold"])
-                        except (TypeError, ValueError):
-                            pass
-                    if sam3_cfg.get("mask_fineness") is not None:
-                        try:
-                            mask_fineness = max(0.0001, min(0.05, float(sam3_cfg["mask_fineness"])))
-                        except (TypeError, ValueError):
-                            pass
-        if isinstance(getattr(job, "config", None), dict) and job.config.get("mask_fineness") is not None:
-            try:
-                mask_fineness = max(0.0001, min(0.05, float(job.config["mask_fineness"])))
-            except (TypeError, ValueError):
-                pass
+            if proj and proj.task_type:
+                task_type = proj.task_type.upper().strip()
+        conf_threshold, mask_threshold, mask_fineness = resolve_auto_annotate_thresholds(
+            getattr(job, "config", None),
+            proj.ai_config if proj else None,
+            default_conf=0.30,
+            default_mask=0.50,
+            default_fineness=0.001,
+        )
 
         seg_tasks = ("SEGMENTATION", "INSTANCE_SEGMENTATION", "SEMANTIC_SEGMENTATION")
 
         taxonomy_labels = _resolve_taxonomy_labels(proj, job)
+        taxonomy_entries = _build_taxonomy_entries(proj, taxonomy_labels)
         label_prompts = _resolve_label_prompts(proj, job, taxonomy_labels)
-        fallback_threshold = min(conf_threshold, 0.20)
         label_to_id = {name: idx for idx, name in enumerate(taxonomy_labels)}
         concept_prompt = ", ".join(taxonomy_labels)
         logger.info(
             f"Auto-annotating Job '{job.name}' -> Dataset '{dataset.name}' "
-            f"with classes {taxonomy_labels} and task_type '{task_type}'"
+            f"with classes {taxonomy_labels}, task_type '{task_type}', "
+            f"conf_threshold={conf_threshold:.2f}, mask_threshold={mask_threshold:.2f}, mask_fineness={mask_fineness:.4f}"
         )
 
         target_roots = [
@@ -364,95 +710,29 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
             shapes: List[Dict[str, Any]] = []
             cls_flags: Dict[str, Any] = {}
 
-            # 1. Check existing source annotations (e.g. from Roboflow / public datasets)
+            # 1. Check existing source annotations (strictly class-mapped & polygon-checked)
             if a.annotation_nas_path:
                 try:
                     local_lbl_path = _materialize_with_fallback(a.annotation_nas_path, asset_obj=a, shared_nas=shared_nas)
-                    raw_text = local_lbl_path.read_text(encoding="utf-8").strip()
-                    source_label_count += 1
-                    for line in raw_text.splitlines():
-                        parts = line.strip().split()
-                        if len(parts) >= 5:
-                            cls_id = int(float(parts[0]))
-                            lbl_name = (
-                                taxonomy_labels[cls_id]
-                                if 0 <= cls_id < len(taxonomy_labels)
-                                else taxonomy_labels[0]
-                            )
-                            xc = float(parts[1])
-                            yc = float(parts[2])
-                            w = float(parts[3])
-                            h = float(parts[4])
-
-                            x0 = (xc - w / 2.0) * img_w
-                            y0 = (yc - h / 2.0) * img_h
-                            x1 = (xc + w / 2.0) * img_w
-                            y1 = (yc + h / 2.0) * img_h
-
-                            if task_type in seg_tasks:
-                                # Format as polygon bounding rectangle
-                                pts = [
-                                    [round(x0, 2), round(y0, 2)],
-                                    [round(x1, 2), round(y0, 2)],
-                                    [round(x1, 2), round(y1, 2)],
-                                    [round(x0, 2), round(y1, 2)],
-                                ]
-                                norm_poly = [
-                                    round(x0 / img_w, 6), round(y0 / img_h, 6),
-                                    round(x1 / img_w, 6), round(y0 / img_h, 6),
-                                    round(x1 / img_w, 6), round(y1 / img_h, 6),
-                                    round(x0 / img_w, 6), round(y1 / img_h, 6),
-                                ]
-                                label_lines.append(f"{cls_id} " + " ".join(f"{c:.6f}" for c in norm_poly))
-                                shapes.append({
-                                    "label": lbl_name,
-                                    "score": 1.0,
-                                    "points": pts,
-                                    "group_id": None,
-                                    "description": "Source segmentation polygon",
-                                    "shape_type": "polygon",
-                                    "flags": {},
-                                    "mask": None,
-                                })
-                            elif task_type in ("OCR", "TEXT_RECOGNITION"):
-                                pts = [
-                                    [round(x0, 2), round(y0, 2)],
-                                    [round(x1, 2), round(y0, 2)],
-                                    [round(x1, 2), round(y1, 2)],
-                                    [round(x0, 2), round(y1, 2)],
-                                ]
-                                label_lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}")
-                                shapes.append({
-                                    "label": lbl_name,
-                                    "score": 1.0,
-                                    "points": pts,
-                                    "group_id": None,
-                                    "description": "Source text bounding region",
-                                    "shape_type": "polygon",
-                                    "flags": {"text": lbl_name},
-                                    "mask": None,
-                                })
-                            elif task_type in ("CLASSIFICATION", "IMAGE_CLASSIFICATION"):
-                                label_lines.append(f"{cls_id}")
-                                cls_flags[lbl_name] = True
-                            else:
-                                # Default OBJECT_DETECTION standard rectangle
-                                label_lines.append(f"{cls_id} {xc:.6f} {yc:.6f} {w:.6f} {h:.6f}")
-                                shapes.append({
-                                    "label": lbl_name,
-                                    "score": 1.0,
-                                    "points": [[round(x0, 2), round(y0, 2)], [round(x1, 2), round(y1, 2)]],
-                                    "group_id": None,
-                                    "description": "Source annotation",
-                                    "shape_type": "rectangle",
-                                    "flags": {},
-                                    "mask": None,
-                                })
+                    src_lines, src_shapes, src_flags, used_source = _extract_source_annotations(
+                        a,
+                        local_lbl_path,
+                        img_w,
+                        img_h,
+                        task_type,
+                        seg_tasks,
+                        taxonomy_entries,
+                    )
+                    if used_source:
+                        label_lines = src_lines
+                        shapes = src_shapes
+                        cls_flags = src_flags
+                        source_label_count += 1
                 except Exception as e:
                     logger.warning(f"Error reading source label for {a.id}: {e}")
 
             # 2. SAM 3 auto-annotation if unlabelled (per taxonomy label, reusing image state)
-            if not label_lines:
+            if not label_lines and not cls_flags:
                 if verifier is None:
                     verifier = Sam3Verifier()
                 sam3_count += 1
@@ -475,7 +755,8 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                                     image_or_state,
                                     prompt_text,
                                     need_masks=(task_type in seg_tasks),
-                                    min_score=fallback_threshold,
+                                    min_score=conf_threshold,
+                                    mask_threshold=mask_threshold,
                                 )
                             else:
                                 res = verifier.infer_concept(image_or_state, prompt_text)
@@ -495,15 +776,13 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                                     else (np.asarray(masks) if masks is not None else None)
                                 )
                                 for idx, (score, box) in enumerate(zip(scores, boxes_np)):
+                                    if float(score) < conf_threshold:
+                                        continue
                                     m_item = masks_np[idx] if (masks_np is not None and idx < len(masks_np)) else None
                                     raw_candidates.append((float(score), box, m_item, infer_w, infer_h))
 
                         if raw_candidates:
-                            selected = [c for c in raw_candidates if c[0] >= conf_threshold]
-                            if not selected:
-                                # Accepted image had detections below conf_threshold; keep top fallback detections
-                                raw_candidates.sort(key=lambda c: c[0], reverse=True)
-                                selected = [c for c in raw_candidates if c[0] >= fallback_threshold][:3] or [raw_candidates[0]]
+                            selected = raw_candidates
 
                             for score, box, m_item, infer_w, infer_h in selected:
                                 scale_x = float(img_w) / float(infer_w) if infer_w else 1.0
@@ -532,24 +811,21 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                                         m = m_item
                                         if m.ndim == 3:
                                             m = m[0]
-                                        m_uint8 = (m > 0).astype(np.uint8)
+                                        m_uint8 = (m > mask_threshold).astype(np.uint8) if m.dtype.kind == "f" else (m > 0).astype(np.uint8)
                                         if m_uint8.shape != (img_h, img_w):
                                             m_uint8 = cv2.resize(m_uint8, (img_w, img_h), interpolation=cv2.INTER_NEAREST)
                                         contours, _ = cv2.findContours(m_uint8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                                         if contours:
                                             largest_c = max(contours, key=cv2.contourArea)
-                                            epsilon = mask_fineness * cv2.arcLength(largest_c, True)
-                                            approx = cv2.approxPolyDP(largest_c, epsilon, True)
-                                            if len(approx) >= 3:
-                                                polygon_pts = [[round(float(p[0][0]), 2), round(float(p[0][1]), 2)] for p in approx]
+                                            if cv2.contourArea(largest_c) > 1.0:
+                                                epsilon = mask_fineness * cv2.arcLength(largest_c, True)
+                                                approx = cv2.approxPolyDP(largest_c, epsilon, True)
+                                                if len(approx) >= 3:
+                                                    polygon_pts = [[round(float(p[0][0]), 2), round(float(p[0][1]), 2)] for p in approx]
 
                                     if not polygon_pts:
-                                        polygon_pts = [
-                                            [round(x0, 2), round(y0, 2)],
-                                            [round(x1, 2), round(y0, 2)],
-                                            [round(x1, 2), round(y1, 2)],
-                                            [round(x0, 2), round(y1, 2)],
-                                        ]
+                                        # Never emit a 4-point bounding box disguised as a segmentation mask
+                                        continue
 
                                     norm_poly_coords = []
                                     for pt in polygon_pts:
@@ -665,8 +941,16 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                 except Exception as nas_err:
                     logger.warning(f"Could not upload annotation to NAS for asset {a.id}: {nas_err}")
 
-            # Persist canonical AI predictions & annotation reviews if project is attached
+            # Persist canonical AI predictions & annotation reviews (idempotent across re-runs)
             if job.project_id:
+                db.query(AiPrediction).filter(
+                    AiPrediction.project_id == job.project_id,
+                    AiPrediction.asset_id == a.id,
+                ).delete(synchronize_session=False)
+                db.query(AnnotationReview).filter(
+                    AnnotationReview.project_id == job.project_id,
+                    AnnotationReview.asset_id == a.id,
+                ).delete(synchronize_session=False)
                 for shp in shapes:
                     pts = shp.get("points")
                     bbox = None

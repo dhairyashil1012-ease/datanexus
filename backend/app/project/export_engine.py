@@ -96,43 +96,14 @@ class ExportEngine:
         staging_dir = Path(tempfile.mkdtemp(prefix=f"export_{project.name}_"))
         validation_report: Optional[Dict[str, Any]] = None
         try:
-            if fmt in ("XANYLABELING", "XANYLABELING_VERIFICATION", "VERIFICATION"):
-                validation_report = cls._export_xanylabeling_verification(
-                    collected_items,
-                    class_registry,
-                    staging_dir,
-                    batch_id="batch_001",
-                    task_type=task_type,
-                )
-
-            elif task_type in ("OBJECT_DETECTION", "DETECTION"):
-                if fmt in ("VOC", "PASCAL_VOC"):
-                    cls._export_voc(collected_items, class_registry, staging_dir)
-                elif fmt in ("COCO", "COCO_DETECTION"):
-                    cls._export_coco_detection(collected_items, class_registry, staging_dir, project.name)
-                else:  # Default YOLO
-                    cls._export_yolo_detection(collected_items, class_registry, staging_dir)
-
-            elif task_type in ("INSTANCE_SEGMENTATION", "SEGMENTATION"):
-                if fmt in ("YOLO", "YOLO_SEG", "YOLOV8_SEG"):
-                    cls._export_yolo_segmentation(collected_items, class_registry, staging_dir)
-                else:  # Default COCO Instances
-                    cls._export_coco_instance_seg(collected_items, class_registry, staging_dir, project.name)
-
-            elif task_type in ("SEMANTIC_SEGMENTATION",):
-                cls._export_semantic_segmentation(collected_items, class_registry, staging_dir, project.name)
-
-            elif task_type in ("CLASSIFICATION", "IMAGE_CLASSIFICATION"):
-                cls._export_classification(collected_items, class_registry, staging_dir, fmt)
-
-            elif task_type in ("OCR", "TEXT_RECOGNITION", "OCR_TEXT_RECOGNITION"):
-                cls._export_ocr(collected_items, class_registry, staging_dir, project.name)
-
-            elif task_type in ("KEYPOINT", "KEYPOINT_POSE", "POSE"):
-                cls._export_keypoint(collected_items, class_registry, staging_dir, project.name)
-
-            else:
-                cls._export_yolo_detection(collected_items, class_registry, staging_dir)
+            # All tasks and export formats output unified X-AnyLabeling JSON sidecars only.
+            validation_report = cls._export_xanylabeling_verification(
+                collected_items,
+                class_registry,
+                staging_dir,
+                batch_id="batch_001",
+                task_type=task_type,
+            )
 
             # Package into ZIP archive
             if output_zip_path is None:

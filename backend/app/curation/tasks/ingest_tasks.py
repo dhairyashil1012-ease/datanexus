@@ -210,8 +210,21 @@ def _run_item_download(
 
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task.job else (64, 64)
         job_query = task.job.query if task.job else ""
+        from app.curation.services.threshold_utils import resolve_job_relevance_threshold
+
         job_config = task.job.config if task.job else {}
-        relevance_thresh = job_config.get("relevance_threshold", 0.40)
+        proj_ai = None
+        if task.job and getattr(task.job, "project_id", None):
+            try:
+                from app.project.models import Project
+
+                with session_scope() as proj_db:
+                    proj = proj_db.query(Project).filter(Project.id == task.job.project_id).first()
+                    if proj and isinstance(proj.ai_config, dict):
+                        proj_ai = dict(proj.ai_config)
+            except Exception:
+                pass
+        relevance_thresh = resolve_job_relevance_threshold(job_config, proj_ai, default=0.40)
 
         accepted = downloaded = rejected = 0
 

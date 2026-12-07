@@ -569,12 +569,19 @@ class RoboflowConnector:
             ann_path = None
             annotation_format = None
             classes: list = []
+            from app.curation.services.format_conversion import load_yolo_class_names
+
+            dataset_root = image_dir.parent.parent if image_dir.name in ("images",) else image_dir.parent
+            dataset_class_names = load_yolo_class_names(dataset_root) or load_yolo_class_names(image_dir.parent)
             if label_dir is not None and label_dir.exists():
                 lbl_file = label_dir / f"{src_img.stem}.txt"
                 if lbl_file.exists():
                     ann_path = lbl_file
                     annotation_format = "yolo_txt"
-                    classes = _parse_yolo_classes(lbl_file)
+                    if dataset_class_names:
+                        classes = dataset_class_names
+                    else:
+                        classes = _parse_yolo_classes(lbl_file)
             if ann_path is None and label_dir is not None:
                 for coco_name in ("_annotations.coco.json", "annotations.json"):
                     coco_file = image_dir.parent / coco_name

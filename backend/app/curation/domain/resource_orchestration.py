@@ -15,11 +15,9 @@ from __future__ import annotations
 from typing import Sequence
 from app.curation.domain.enums import SourceSelectionMode, SourceType
 
-TIER_1_SOURCES: tuple[SourceType, ...] = (SourceType.WEB,)
+TIER_1_SOURCES: tuple[SourceType, ...] = (SourceType.KAGGLE, SourceType.ROBOFLOW, SourceType.WEB)
 TIER_2_SOURCES: tuple[SourceType, ...] = (SourceType.YOUTUBE,)
 TIER_3_SOURCES: tuple[SourceType, ...] = (
-    SourceType.KAGGLE,
-    SourceType.ROBOFLOW,
     SourceType.COCO,
     SourceType.OPEN_IMAGES,
     SourceType.PASCAL_VOC,

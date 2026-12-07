@@ -265,10 +265,15 @@ class ProjectService:
 
     @classmethod
     def delete_project(cls, db: Session, project_id: uuid.UUID) -> bool:
+        import time
+        from sqlalchemy.exc import OperationalError
         from app.curation.db.models.candidate_reservation import CandidateReservation
         from app.curation.db.models.candidate_window import CandidateWindow
         from app.curation.db.models.image_batch import ImageBatch
         from app.curation.db.models.export_job import ExportJob
+        from app.curation.domain.enums import JOB_SOURCE_TASK_TERMINAL_STATUSES, JOB_TERMINAL_STATUSES
+        from app.curation.services.cancellation_service import CancellationService
+        from app.core.redis_client import get_redis
         from app.annotation.models import (
             ActiveImageClaim,
             BackgroundDeclaration,
@@ -280,70 +285,124 @@ class ProjectService:
         if not project:
             return False
 
-        # 1. Cascade delete all jobs associated with the project
+        # 0. Stop any active sourcing jobs/tasks first so workers don't race/deadlock
+        # against the cascade delete below.
         jobs = db.execute(select(Job).where(Job.project_id == project_id)).scalars().all()
         job_ids = [j.id for j in jobs]
         if job_ids:
-            # Delete child rows of jobs
-            db.execute(CandidateReservation.__table__.delete().where(CandidateReservation.job_id.in_(job_ids)))
-            db.execute(CandidateWindow.__table__.delete().where(CandidateWindow.job_id.in_(job_ids)))
-            db.execute(ImageBatch.__table__.delete().where(ImageBatch.job_id.in_(job_ids)))
-            db.execute(ExportJob.__table__.delete().where(ExportJob.job_id.in_(job_ids)))
-            db.execute(AiPrediction.__table__.delete().where(AiPrediction.job_id.in_(job_ids)))
-            db.execute(Asset.__table__.delete().where(Asset.job_id.in_(job_ids)))
-            db.execute(JobSourceTask.__table__.delete().where(JobSourceTask.job_id.in_(job_ids)))
-            db.execute(Job.__table__.delete().where(Job.id.in_(job_ids)))
+            try:
+                cancellation = CancellationService(get_redis())
+                for jid in job_ids:
+                    cancellation.mark_cancelled(str(jid))
+                    cancellation.revoke_active_tasks(str(jid))
+            except Exception as exc:
+                logger.warning(f"Failed to signal Redis cancellation for project {project_id}: {exc}")
 
-        # Also delete project-level predictions, reviews, versions
-        db.execute(AnnotationReview.__table__.delete().where(AnnotationReview.project_id == project_id))
-        db.execute(AiPrediction.__table__.delete().where(AiPrediction.project_id == project_id))
-        db.execute(DatasetVersion.__table__.delete().where(DatasetVersion.project_id == project_id))
+            active_job_ids = [j.id for j in jobs if j.status not in JOB_TERMINAL_STATUSES]
+            if active_job_ids:
+                db.execute(
+                    JobSourceTask.__table__.update()
+                    .where(
+                        JobSourceTask.job_id.in_(active_job_ids),
+                        JobSourceTask.status.notin_(list(JOB_SOURCE_TASK_TERMINAL_STATUSES)),
+                    )
+                    .values(status=JobSourceTaskStatus.CANCELLED)
+                )
+                db.execute(
+                    Job.__table__.update()
+                    .where(Job.id.in_(active_job_ids))
+                    .values(status=JobStatus.CANCELLED)
+                )
+                db.commit()
 
-        # 2. Cascade delete all datasets associated with the project
-        datasets = db.execute(select(Dataset).where(Dataset.project_id == project_id)).scalars().all()
-        dataset_ids = [d.id for d in datasets]
-        if dataset_ids:
-            assignments = db.execute(select(Assignment.id).where(Assignment.dataset_id.in_(dataset_ids))).scalars().all()
-            assignment_ids = list(assignments)
-            files = db.execute(select(DatasetFile.id).where(DatasetFile.dataset_id.in_(dataset_ids))).scalars().all()
-            file_ids = list(files)
+        # Retry the cascade delete if an in-flight worker transaction
+        # collides with a PostgreSQL deadlock while draining.
+        max_attempts = 8
+        for attempt in range(1, max_attempts + 1):
+            try:
+                project = db.execute(select(Project).where(Project.id == project_id)).scalar_one_or_none()
+                if not project:
+                    return True
 
-            conds_sub = []
-            conds_bg = []
-            conds_claim = []
-            if assignment_ids:
-                conds_sub.append(AnnotationSubmission.assignment_id.in_(assignment_ids))
-                conds_bg.append(BackgroundDeclaration.assignment_id.in_(assignment_ids))
-                conds_claim.append(ActiveImageClaim.assignment_id.in_(assignment_ids))
-            if file_ids:
-                conds_sub.append(AnnotationSubmission.file_id.in_(file_ids))
-                conds_bg.append(BackgroundDeclaration.file_id.in_(file_ids))
-                conds_claim.append(ActiveImageClaim.file_id.in_(file_ids))
+                # 1. Cascade delete all jobs associated with the project
+                current_job_ids = list(
+                    db.execute(
+                        select(Job.id)
+                        .where(Job.project_id == project_id)
+                        .order_by(Job.id)
+                    ).scalars().all()
+                )
+                if current_job_ids:
+                    # Delete child rows of jobs (delete Asset before ImageBatch so
+                    # Asset.batch_id ON DELETE SET NULL does not lock-invert).
+                    db.execute(CandidateReservation.__table__.delete().where(CandidateReservation.job_id.in_(current_job_ids)))
+                    db.execute(CandidateWindow.__table__.delete().where(CandidateWindow.job_id.in_(current_job_ids)))
+                    db.execute(AiPrediction.__table__.delete().where(AiPrediction.job_id.in_(current_job_ids)))
+                    db.execute(Asset.__table__.delete().where(Asset.job_id.in_(current_job_ids)))
+                    db.execute(ImageBatch.__table__.delete().where(ImageBatch.job_id.in_(current_job_ids)))
+                    db.execute(ExportJob.__table__.delete().where(ExportJob.job_id.in_(current_job_ids)))
+                    db.execute(JobSourceTask.__table__.delete().where(JobSourceTask.job_id.in_(current_job_ids)))
+                    db.execute(Job.__table__.delete().where(Job.id.in_(current_job_ids)))
 
-            if conds_sub:
-                db.execute(AnnotationSubmission.__table__.delete().where(or_(*conds_sub)))
-            if conds_bg:
-                db.execute(BackgroundDeclaration.__table__.delete().where(or_(*conds_bg)))
-            if conds_claim:
-                db.execute(ActiveImageClaim.__table__.delete().where(or_(*conds_claim)))
+                # Also delete project-level predictions, reviews, versions
+                db.execute(AnnotationReview.__table__.delete().where(AnnotationReview.project_id == project_id))
+                db.execute(AiPrediction.__table__.delete().where(AiPrediction.project_id == project_id))
+                db.execute(DatasetVersion.__table__.delete().where(DatasetVersion.project_id == project_id))
 
-            if assignment_ids:
-                db.execute(AssignmentItem.__table__.delete().where(AssignmentItem.assignment_id.in_(assignment_ids)))
-                db.execute(Assignment.__table__.delete().where(Assignment.id.in_(assignment_ids)))
+                # 2. Cascade delete all datasets associated with the project
+                datasets = db.execute(select(Dataset).where(Dataset.project_id == project_id)).scalars().all()
+                dataset_ids = [d.id for d in datasets]
+                if dataset_ids:
+                    assignments = db.execute(select(Assignment.id).where(Assignment.dataset_id.in_(dataset_ids))).scalars().all()
+                    assignment_ids = list(assignments)
+                    files = db.execute(select(DatasetFile.id).where(DatasetFile.dataset_id.in_(dataset_ids))).scalars().all()
+                    file_ids = list(files)
 
-            sync_jobs = db.execute(select(SyncJob)).scalars().all()
-            for j in sync_jobs:
-                if isinstance(j.payload, dict) and j.payload.get("dataset_id") in dataset_ids:
-                    db.delete(j)
+                    conds_sub = []
+                    conds_bg = []
+                    conds_claim = []
+                    if assignment_ids:
+                        conds_sub.append(AnnotationSubmission.assignment_id.in_(assignment_ids))
+                        conds_bg.append(BackgroundDeclaration.assignment_id.in_(assignment_ids))
+                        conds_claim.append(ActiveImageClaim.assignment_id.in_(assignment_ids))
+                    if file_ids:
+                        conds_sub.append(AnnotationSubmission.file_id.in_(file_ids))
+                        conds_bg.append(BackgroundDeclaration.file_id.in_(file_ids))
+                        conds_claim.append(ActiveImageClaim.file_id.in_(file_ids))
 
-            db.execute(DatasetFile.__table__.delete().where(DatasetFile.dataset_id.in_(dataset_ids)))
-            db.execute(DatasetDirectory.__table__.delete().where(DatasetDirectory.dataset_id.in_(dataset_ids)))
-            db.execute(Dataset.__table__.delete().where(Dataset.id.in_(dataset_ids)))
+                    if conds_sub:
+                        db.execute(AnnotationSubmission.__table__.delete().where(or_(*conds_sub)))
+                    if conds_bg:
+                        db.execute(BackgroundDeclaration.__table__.delete().where(or_(*conds_bg)))
+                    if conds_claim:
+                        db.execute(ActiveImageClaim.__table__.delete().where(or_(*conds_claim)))
 
-        # 3. Delete the project itself
-        db.delete(project)
-        db.commit()
-        return True
+                    if assignment_ids:
+                        db.execute(AssignmentItem.__table__.delete().where(AssignmentItem.assignment_id.in_(assignment_ids)))
+                        db.execute(Assignment.__table__.delete().where(Assignment.id.in_(assignment_ids)))
+
+                    sync_jobs = db.execute(select(SyncJob)).scalars().all()
+                    for j in sync_jobs:
+                        if isinstance(j.payload, dict) and j.payload.get("dataset_id") in dataset_ids:
+                            db.delete(j)
+
+                    db.execute(DatasetFile.__table__.delete().where(DatasetFile.dataset_id.in_(dataset_ids)))
+                    db.execute(DatasetDirectory.__table__.delete().where(DatasetDirectory.dataset_id.in_(dataset_ids)))
+                    db.execute(Dataset.__table__.delete().where(Dataset.id.in_(dataset_ids)))
+
+                # 3. Delete the project itself
+                db.delete(project)
+                db.commit()
+                return True
+            except OperationalError as exc:
+                db.rollback()
+                if "deadlock detected" in str(exc).lower() and attempt < max_attempts:
+                    logger.warning(
+                        f"Deadlock deleting project {project_id} (attempt {attempt}/{max_attempts}); retrying..."
+                    )
+                    time.sleep(min(2.0, 0.5 * attempt))
+                    continue
+                raise
 
     @classmethod
     def get_project_statistics(cls, db: Session, project_id: uuid.UUID) -> Optional[ProjectStatisticsResponse]:

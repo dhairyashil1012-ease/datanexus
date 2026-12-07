@@ -48,6 +48,7 @@ class AssetRepository:
                 annotation_nas_path=asset.annotation_nas_path,
                 classes=asset.classes,
                 status=asset.status,
+                relevance_score=asset.relevance_score,
                 asset_metadata=asset.asset_metadata,
                 promoted_at=asset.promoted_at,
             )

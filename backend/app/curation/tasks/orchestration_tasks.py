@@ -921,15 +921,63 @@ def evaluate_job_completion(self, job_id: str):
                     )
                 ).scalars().all()
                 has_pending_pipeline = False
+                stranded_local_assets = []
+                state_reconciled = False
                 for pa in pending_assets:
-                    if pa.nas_path and (asset_files.is_remote(pa.nas_path) or Path(pa.nas_path).exists()):
+                    if pa.nas_path and asset_files.is_remote(pa.nas_path):
+                        pa.status = AssetStatus.COMPLETED
+                        state_reconciled = True
+                    elif pa.nas_path and Path(pa.nas_path).exists():
                         has_pending_pipeline = True
+                        stranded_local_assets.append(pa)
                     else:
                         pa.status = AssetStatus.FAILED
-                if not has_pending_pipeline and pending_assets:
+                        state_reconciled = True
+                if state_reconciled:
                     db.flush()
                     reconcile(db, job_uuid)
                     db.flush()
+
+                # Flush stranded local accepted assets when no batch upload or transfer is active
+                if (
+                    stranded_local_assets
+                    and not has_in_flight
+                    and not has_active_transfers
+                ):
+                    flush_lock_key = f"job:{job_id}:flush_stranded_assets"
+                    if get_redis().set(flush_lock_key, "1", nx=True, ex=30):
+                        from sqlalchemy import func as sa_func
+                        max_idx = db.execute(
+                            select(sa_func.coalesce(sa_func.max(ImageBatch.batch_index), 0)).where(
+                                ImageBatch.job_id == job_uuid
+                            )
+                        ).scalar_one()
+                        catchup_batch = ImageBatch(
+                            id=uuid.uuid4(),
+                            job_id=job_uuid,
+                            batch_index=int(max_idx) + 1,
+                            target_image_count=len(stranded_local_assets),
+                            accepted_image_count=len(stranded_local_assets),
+                            status=BatchStatus.PROCESSING,
+                        )
+                        db.add(catchup_batch)
+                        db.flush()
+                        for sa in stranded_local_assets:
+                            sa.batch_id = catchup_batch.id
+                        db.flush()
+                        orchestrator = BatchOrchestrator(db, job_uuid)
+                        m_path = orchestrator.create_batch_manifest(catchup_batch.id)
+                        if m_path is not None:
+                            from app.curation.storage.nas_writer import enqueue_nas_batch
+                            from app.curation.tasks.nas_tasks import process_nas_upload_queue
+                            enqueue_nas_batch(catchup_batch.id, job_uuid, m_path, db=db)
+                            db.commit()
+                            process_nas_upload_queue.delay()
+                            has_active_transfers = True
+                            logger.info(
+                                f"[EVALUATE] Flushed {len(stranded_local_assets)} stranded asset(s) "
+                                f"for job {job_id} into catch-up Batch #{catchup_batch.batch_index} ({catchup_batch.id})."
+                            )
 
                 completed_nas = db.execute(
                     select(func.count(Asset.id)).where(
@@ -946,6 +994,21 @@ def evaluate_job_completion(self, job_id: str):
 
                 if has_in_flight or has_active_transfers or (is_short_of_target and has_pending_pipeline):
                     retries = getattr(getattr(self, "request", None), "retries", 0)
+                    retry_owner_key = f"job:{job_id}:eval_retry_owner"
+                    task_id = getattr(getattr(self, "request", None), "id", None) or "eval"
+                    r_client = get_redis()
+                    if retries == 0:
+                        existing_owner = r_client.get(retry_owner_key)
+                        existing_owner_str = (
+                            existing_owner.decode()
+                            if isinstance(existing_owner, bytes)
+                            else (str(existing_owner) if existing_owner is not None else None)
+                        )
+                        if existing_owner_str and existing_owner_str != str(task_id):
+                            clear_job_context()
+                            return
+                    r_client.set(retry_owner_key, str(task_id), ex=45)
+
                     from app.curation.tasks.nas_tasks import reconcile_nas_transfers
                     try:
                         reconcile_nas_transfers()

@@ -136,6 +136,48 @@ class JobService:
         job_config = dict(config or {})
         job_config["source_selection_mode"] = effective_mode.value
 
+        # Normalize and preserve explicit run-level relevance threshold overrides
+        # (including config.general.relevance_threshold from Launch Run UI),
+        # otherwise inherit project SAM3 confidence_threshold.
+        from copy import deepcopy
+        from app.curation.services.threshold_utils import (
+            normalize_threshold,
+            resolve_job_relevance_threshold,
+        )
+
+        general_cfg = job_config.get("general") if isinstance(job_config.get("general"), dict) else {}
+        explicit_general_rel = normalize_threshold(general_cfg.get("relevance_threshold"))
+        explicit_top_rel = normalize_threshold(
+            job_config.get("relevance_threshold") or job_config.get("yolo_world_conf_threshold")
+        )
+
+        if explicit_general_rel is not None:
+            general_copy = dict(general_cfg)
+            general_copy["relevance_threshold"] = explicit_general_rel
+            job_config["general"] = general_copy
+            if explicit_top_rel is None:
+                job_config["relevance_threshold"] = explicit_general_rel
+            # Sync snapshot ai_config.sam3.confidence_threshold so downstream stages match run override
+            ai_cfg_copy = deepcopy(job_config.get("ai_config") or {})
+            if isinstance(ai_cfg_copy, dict):
+                sam3_copy = dict(ai_cfg_copy.get("sam3") or {})
+                sam3_copy["confidence_threshold"] = job_config["relevance_threshold"]
+                ai_cfg_copy["sam3"] = sam3_copy
+                job_config["ai_config"] = ai_cfg_copy
+        elif explicit_top_rel is not None:
+            job_config["relevance_threshold"] = explicit_top_rel
+        elif project_id is not None:
+            try:
+                from app.project.models import Project
+
+                proj = self.db.query(Project).filter(Project.id == project_id).first()
+                proj_ai = proj.ai_config if proj and isinstance(proj.ai_config, dict) else None
+                job_config["relevance_threshold"] = resolve_job_relevance_threshold(
+                    job_config, proj_ai, default=0.40
+                )
+            except Exception:
+                pass
+
         # Intelligent Resource Orchestration:
         # - Automatic Mode: Web Images (Tier 1) -> Videos (Tier 2) -> Dataset Resources (Tier 3)
         # - Manual Mode: Concurrently execute every user-selected source

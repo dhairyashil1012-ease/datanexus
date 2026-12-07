@@ -59,20 +59,28 @@ class JobCreateRequest(BaseModel):
             self.config = {}
         if self.nas_storage_path:
             self.config["nas_storage_path"] = self.nas_storage_path.strip()
-            thresh = self.config.get("relevance_threshold")
-            if thresh is None:
-                thresh = self.config.get("yolo_world_conf_threshold")
 
-            if thresh is not None:
-                try:
-                    thresh_float = float(thresh)
-                    if math.isnan(thresh_float) or not (0.0 <= thresh_float <= 1.0):
-                        raise ValueError("Relevance threshold must be a number between 0.00 and 1.00")
-                    self.config["relevance_threshold"] = thresh_float
-                except (TypeError, ValueError) as e:
-                    raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00") from e
-            else:
-                self.config["relevance_threshold"] = 0.40
+        from app.curation.services.threshold_utils import normalize_threshold
+
+        general_cfg = self.config.get("general")
+        raw_general_thresh = general_cfg.get("relevance_threshold") if isinstance(general_cfg, dict) else None
+        raw_top_thresh = self.config.get("relevance_threshold")
+        if raw_top_thresh is None:
+            raw_top_thresh = self.config.get("yolo_world_conf_threshold")
+
+        if raw_general_thresh is not None:
+            norm_gen = normalize_threshold(raw_general_thresh)
+            if norm_gen is None:
+                raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00 (or 0-100%)")
+            general_cfg["relevance_threshold"] = norm_gen
+            if raw_top_thresh is None:
+                raw_top_thresh = norm_gen
+
+        if raw_top_thresh is not None:
+            thresh_float = normalize_threshold(raw_top_thresh)
+            if thresh_float is None:
+                raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00 (or 0-100%)")
+            self.config["relevance_threshold"] = thresh_float
         return self
 
     @model_validator(mode="after")
@@ -131,18 +139,26 @@ class JobUpdateRequest(BaseModel):
     def _validate_config(self):
         import math
         if self.config is not None:
+            from app.curation.services.threshold_utils import normalize_threshold
+
+            general_cfg = self.config.get("general")
+            if isinstance(general_cfg, dict) and general_cfg.get("relevance_threshold") is not None:
+                norm_gen = normalize_threshold(general_cfg["relevance_threshold"])
+                if norm_gen is None:
+                    raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00 (or 0-100%)")
+                general_cfg["relevance_threshold"] = norm_gen
+
             thresh = self.config.get("relevance_threshold")
             if thresh is None:
                 thresh = self.config.get("yolo_world_conf_threshold")
+            if thresh is None and isinstance(general_cfg, dict):
+                thresh = general_cfg.get("relevance_threshold")
 
             if thresh is not None:
-                try:
-                    thresh_float = float(thresh)
-                    if math.isnan(thresh_float) or not (0.0 <= thresh_float <= 1.0):
-                        raise ValueError("Relevance threshold must be a number between 0.00 and 1.00")
-                    self.config["relevance_threshold"] = thresh_float
-                except (TypeError, ValueError) as e:
-                    raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00") from e
+                thresh_float = normalize_threshold(thresh)
+                if thresh_float is None:
+                    raise ValueError("Relevance threshold must be a valid number between 0.00 and 1.00 (or 0-100%)")
+                self.config["relevance_threshold"] = thresh_float
         return self
 
 

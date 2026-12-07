@@ -417,7 +417,12 @@ export function ProjectSourcesAdvancedSection({
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-[11px]">Relevance thresh</Label>
+                <Label className="text-[11px]">
+                  Relevance thresh{' '}
+                  {config.general?.relevance_threshold !== undefined
+                    ? `(${Math.round((config.general.relevance_threshold > 1 ? config.general.relevance_threshold / 100 : config.general.relevance_threshold) * 100)}%)`
+                    : '(0–1)'}
+                </Label>
                 <Input
                   type="number"
                   min={0}

@@ -5,6 +5,7 @@ services:
     image: postgres:16-alpine
     container_name: unified_db
     restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -98,7 +99,7 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    command: uv run --no-sync celery -A app.workers.celery_app worker -Q discovery,download,standardize,cleanup,orchestration,export -c 4 -l info
+    command: uv run --no-sync celery -A app.workers.celery_app worker -Q discovery,download,standardize,cleanup,orchestration,export -c 8 -l info
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
       REDIS_URL: redis://redis:6378/0

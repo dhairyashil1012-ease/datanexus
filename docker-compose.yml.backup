@@ -1,0 +1,267 @@
+name: unified_platform
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: unified_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: unified_platform
+    ports:
+      - "5436:5432"
+    volumes:
+      - unified_db_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d unified_platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - unified_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: unified_redis
+    restart: unless-stopped
+    command: redis-server --port 6378
+    ports:
+      - "6378:6378"
+    volumes:
+      - unified_db_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-p", "6378", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - unified_net
+
+  api:
+    image: unified_platform-api
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: unified_api
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: >
+      sh -c "uv run --no-sync alembic upgrade head &&
+             uv run --no-sync python -m app.cli create-admin --username admin --password AdminSecret123! || true &&
+             exec uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
+      REDIS_URL: redis://redis:6378/0
+      CELERY_BROKER_URL: redis://redis:6378/0
+      CELERY_RESULT_BACKEND: redis://redis:6378/0
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-unified-vision-platform-production-key-928471}
+      ACCESS_TOKEN_EXPIRE_MINUTES: 1440
+      DEFAULT_REMOTE_NAME: nas_default
+      DATASET_ROOT: /data/datasets
+      RCLONE_CONFIG_PATH: /app/secrets/rclone.conf
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+      KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+      - ./secrets:/app/secrets
+      - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
+      - unified_nas_data:/data
+      - unified_nas_data:/app/nas_data
+      - unified_work_data:/app/work_data
+      - unified_staging_data:/app/staging
+    expose:
+      - "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - unified_net
+
+  worker-io:
+    image: unified_platform-api
+    container_name: unified_worker_io
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: uv run --no-sync celery -A app.workers.celery_app worker -Q discovery,download,standardize,cleanup,orchestration,export -c 4 -l info
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
+      REDIS_URL: redis://redis:6378/0
+      CELERY_BROKER_URL: redis://redis:6378/0
+      CELERY_RESULT_BACKEND: redis://redis:6378/0
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-unified-vision-platform-production-key-928471}
+      DATASET_ROOT: /data/datasets
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+      KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+      - ./secrets:/app/secrets
+      - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
+      - unified_nas_data:/data
+      - unified_nas_data:/app/nas_data
+      - unified_work_data:/app/work_data
+      - unified_staging_data:/app/staging
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+  worker-gpu:
+    profiles: ["gpu"]
+    image: unified_platform-api
+    container_name: unified_worker_gpu
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: uv run --no-sync celery -A app.workers.celery_app worker -Q filtering -c 1 -l info
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
+      REDIS_URL: redis://redis:6378/0
+      CELERY_BROKER_URL: redis://redis:6378/0
+      CELERY_RESULT_BACKEND: redis://redis:6378/0
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-unified-vision-platform-production-key-928471}
+      DATASET_ROOT: /data/datasets
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+      KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+      - ./secrets:/app/secrets
+      - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
+      - unified_nas_data:/data
+      - unified_nas_data:/app/nas_data
+      - unified_work_data:/app/work_data
+      - unified_staging_data:/app/staging
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+  beat:
+    image: unified_platform-api
+    container_name: unified_beat
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: uv run --no-sync celery -A app.workers.celery_app beat -l info
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
+      REDIS_URL: redis://redis:6378/0
+      CELERY_BROKER_URL: redis://redis:6378/0
+      CELERY_RESULT_BACKEND: redis://redis:6378/0
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-unified-vision-platform-production-key-928471}
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+  sync-worker:
+    image: unified_platform-api
+    container_name: unified_sync_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    command: uv run --no-sync python -m app.workers.sync_worker.worker
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@db:5432/unified_platform
+      REDIS_URL: redis://redis:6378/0
+      CELERY_BROKER_URL: redis://redis:6378/0
+      CELERY_RESULT_BACKEND: redis://redis:6378/0
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-unified-vision-platform-production-key-928471}
+      DATASET_ROOT: /data/datasets
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+      KAGGLE_API_TOKEN: ${KAGGLE_KEY:-}
+      ROBOFLOW_API_KEY: ${ROBOFLOW_API_KEY:-}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/alembic:/app/alembic
+      - ./secrets:/app/secrets
+      - /home/easemyai/.cache/huggingface:/root/.cache/huggingface
+      - unified_nas_data:/data
+      - unified_nas_data:/app/nas_data
+      - unified_work_data:/app/work_data
+      - unified_staging_data:/app/staging
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+  flower:
+    image: unified_platform-api
+    container_name: unified_flower
+    restart: unless-stopped
+    command: uv run --no-sync celery -A app.workers.celery_app flower --port=5555 --url_prefix=flower
+    environment:
+      REDIS_URL: redis://redis:6378/0
+    ports:
+      - "5555:5555"
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+  nginx:
+    build:
+      context: .
+      dockerfile: nginx/Dockerfile
+    container_name: unified_gateway
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+      - "8083:8080"
+      - "8084:8081"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - unified_net
+
+networks:
+  unified_net:
+    driver: bridge
+
+volumes:
+  unified_db_postgres_data:
+  unified_db_redis_data:
+  unified_nas_data:
+  unified_work_data:
+  unified_staging_data:

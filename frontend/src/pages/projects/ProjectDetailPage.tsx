@@ -324,12 +324,28 @@ export function ProjectDetailPage() {
 
     setSubmittingJob(true)
     try {
+      const advRel = jobAdvancedConfig?.general?.relevance_threshold
+      const baseAiConfig = project?.ai_config ? { ...project.ai_config } : undefined
+      if (advRel !== undefined && advRel !== null && !Number.isNaN(Number(advRel))) {
+        const normRel = Number(advRel) > 1 && Number(advRel) <= 100 ? Number(advRel) / 100 : Number(advRel)
+        if (baseAiConfig) {
+          baseAiConfig.sam3 = {
+            ...(baseAiConfig.sam3 || {}),
+            confidence_threshold: normRel,
+          }
+        }
+      }
+
       const config: Record<string, any> = {
         task_type: project?.task_type,
         storage_destination: storageDestinationMode,
         nas_path: storageDestinationMode === 'nas' ? selectedNasPath || project?.nas_path : undefined,
-        ai_config: project?.ai_config,
+        ai_config: baseAiConfig ?? project?.ai_config,
         ...(jobAdvancedConfig || {}),
+      }
+      if (advRel !== undefined && advRel !== null && !Number.isNaN(Number(advRel))) {
+        const normRel = Number(advRel) > 1 && Number(advRel) <= 100 ? Number(advRel) / 100 : Number(advRel)
+        config.relevance_threshold = normRel
       }
 
       const parsedTarget = jobTarget ? parseInt(jobTarget, 10) : undefined
@@ -979,7 +995,9 @@ export function ProjectDetailPage() {
                   <div className="space-y-1">
                     <div className="flex justify-between">
                       <Label className="text-xs">Detection Confidence Threshold</Label>
-                      <span className="font-mono font-bold">{sam3Confidence}</span>
+                      <span className="font-mono font-bold">
+                        {sam3Confidence.toFixed(2)} ({Math.round(sam3Confidence * 100)}%)
+                      </span>
                     </div>
                     <Input
                       type="range"
@@ -997,7 +1015,9 @@ export function ProjectDetailPage() {
                   <div className="space-y-1 pt-2">
                     <div className="flex justify-between">
                       <Label className="text-xs">Mask Binarization Threshold</Label>
-                      <span className="font-mono font-bold">{sam3MaskThreshold}</span>
+                      <span className="font-mono font-bold">
+                        {sam3MaskThreshold.toFixed(2)} ({Math.round(sam3MaskThreshold * 100)}%)
+                      </span>
                     </div>
                     <Input
                       type="range"
