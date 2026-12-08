@@ -167,6 +167,7 @@ export function createDynamicProjectBatches(
   id: string,
   body: {
     images_per_batch: number
+    max_images?: number
     batch_title_prefix?: string
     annotator_user_id?: number | null
     asset_ids?: string[]
@@ -363,6 +364,54 @@ export function reviewProjectItem(
     method: 'POST',
     body,
   })
+}
+
+export interface AssignmentOverviewProject {
+  project_id: string
+  project_name: string
+  total_images: number
+  assigned_images: number
+  unassigned_images: number
+  annotators_count: number
+  batches_count: number
+  completed_images: number
+  pending_review_images: number
+  accepted_images: number
+  rejected_images: number
+}
+
+export interface AssignmentOverviewAnnotator {
+  annotator_id: number
+  annotator_username: string
+  project_id: string
+  project_name: string
+  total_assigned: number
+  batches_count: number
+  batches: Array<{
+    assignment_id: number
+    image_count: number
+    status: string
+    pending_review?: number
+    updated_at?: string | null
+  }>
+  completed: number
+  pending_review: number
+  accepted: number
+  rejected: number
+  remaining_work: number
+}
+
+export interface AssignmentOverviewResponse {
+  projects: AssignmentOverviewProject[]
+  annotators: AssignmentOverviewAnnotator[]
+}
+
+export function getGlobalAssignmentOverview(): Promise<AssignmentOverviewResponse> {
+  return apiFetch<AssignmentOverviewResponse>('/api/v1/projects/dashboard/assignment-overview')
+}
+
+export function getProjectAssignmentOverview(projectId: string): Promise<AssignmentOverviewResponse> {
+  return apiFetch<AssignmentOverviewResponse>(`/api/v1/projects/${projectId}/assignment-overview`)
 }
 
 export function getDashboardGlobalMetrics(): Promise<DashboardGlobalMetrics> {

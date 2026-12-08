@@ -33,6 +33,70 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/assignments", tags=["Assignments"])
 
 
+def _enrich_assignments(db: Session, assignments: List[Assignment]) -> List[AssignmentOut]:
+    if not assignments:
+        return []
+    from sqlalchemy import func
+    from app.annotation.models import Dataset
+
+    a_ids = [a.id for a in assignments]
+    ds_ids = list({a.dataset_id for a in assignments})
+    u_ids = list({a.annotator_id for a in assignments})
+
+    ds_map = {d.id: d.title or d.name for d in db.query(Dataset).filter(Dataset.id.in_(ds_ids)).all()}
+    u_map = {u.id: u.username for u in db.query(User).filter(User.id.in_(u_ids)).all()}
+
+    counts_rows = (
+        db.query(AssignmentItem.assignment_id, AssignmentItem.item_state, func.count(AssignmentItem.id))
+        .filter(AssignmentItem.assignment_id.in_(a_ids))
+        .group_by(AssignmentItem.assignment_id, AssignmentItem.item_state)
+        .all()
+    )
+    state_counts: dict[int, dict[str, int]] = {}
+    for aid, st, cnt in counts_rows:
+        state_counts.setdefault(aid, {})[str(st).upper()] = int(cnt)
+
+    out: List[AssignmentOut] = []
+    for a in assignments:
+        sc = state_counts.get(a.id, {})
+        accepted = sc.get("VERIFIED_COMPLETE", 0) + sc.get("COMPLETED", 0)
+        rejected = sc.get("REJECTED", 0)
+        pending_rev = sc.get("SUBMITTED", 0) + sc.get("UPLOAD_PENDING", 0) + sc.get("BACKGROUND_DECLARED", 0)
+        completed = accepted + pending_rev
+        ds_label = ds_map.get(a.dataset_id, f"Dataset #{a.dataset_id}")
+        out.append(
+            AssignmentOut(
+                id=a.id,
+                name=f"{ds_label} — Batch #{a.id}",
+                dataset_id=a.dataset_id,
+                dataset_name=ds_label,
+                directory_scope=a.directory_scope,
+                scope_type=a.scope_type,
+                annotator_id=a.annotator_id,
+                assignee_id=a.annotator_id,
+                assignee_username=u_map.get(a.annotator_id),
+                creator_id=a.creator_id,
+                requested_count=a.requested_count,
+                allocated_count=a.allocated_count,
+                target_file_count=a.allocated_count,
+                completed_count=completed,
+                accepted_count=accepted,
+                rejected_count=rejected,
+                pending_review_count=pending_rev,
+                batch_size=a.batch_size,
+                status=a.status,
+                catalog_version=a.catalog_version,
+                workspace_path=a.workspace_path,
+                lease_generation=a.lease_generation,
+                ownership_generation=a.lease_generation,
+                lease_expires_at=a.lease_expires_at,
+                created_at=a.created_at,
+                updated_at=a.updated_at,
+            )
+        )
+    return out
+
+
 @router.get("", response_model=List[AssignmentOut])
 def list_assignments(
     annotator_id: Optional[int] = None,
@@ -50,7 +114,7 @@ def list_assignments(
     if status_filter:
         query = query.filter(Assignment.status == status_filter.upper())
 
-    return query.order_by(Assignment.id.desc()).all()
+    return _enrich_assignments(db, query.order_by(Assignment.id.desc()).all())
 
 
 @router.post("", response_model=AssignmentOut, status_code=status.HTTP_201_CREATED)
@@ -72,7 +136,7 @@ def create_assignment(
             batch_size=req.batch_size,
             allow_partial=True,
         )
-        return assignment
+        return _enrich_assignments(db, [assignment])[0]
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     except RuntimeError as exc:
@@ -92,7 +156,7 @@ def get_assignment(
     if current_user.role == "ANNOTATOR" and assignment.annotator_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied to this assignment")
 
-    return assignment
+    return _enrich_assignments(db, [assignment])[0]
 
 
 @router.get("/{assignment_id}/items", response_model=List[AssignmentItemOut])
@@ -166,6 +230,8 @@ def get_assignment_manifest(
             relative_path=f.normalized_path,
             size=f.size,
             fingerprint=f.fingerprint,
+            item_state=item.item_state,
+            rejection_reason=item.error if item.item_state in ("REJECTED", "ANNOTATING") and item.error else None,
         )
         for item, f in items
     ]

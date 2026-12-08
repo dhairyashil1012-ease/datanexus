@@ -11,6 +11,7 @@ import {
   listUsers,
   createAssignment,
   listDatasetDirectories,
+  getDatasetEligibleCount,
   Dataset,
   UserRecord,
   DatasetDirectory,
@@ -30,6 +31,7 @@ export function AssignmentNewPage() {
   const [selectedUserId, setSelectedUserId] = useState<string>('')
   const [targetCount, setTargetCount] = useState<number>(50)
   const [selectedDir, setSelectedDir] = useState<string>('__ALL__')
+  const [eligibleCount, setEligibleCount] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -53,33 +55,45 @@ export function AssignmentNewPage() {
   useEffect(() => {
     if (!selectedDatasetId) {
       setDirectories([])
+      setEligibleCount(null)
       return
     }
-    listDatasetDirectories(Number(selectedDatasetId))
+    const dsId = Number(selectedDatasetId)
+    listDatasetDirectories(dsId)
       .then((dirs) => setDirectories(dirs))
       .catch(() => setDirectories([]))
   }, [selectedDatasetId])
 
+  useEffect(() => {
+    if (!selectedDatasetId) {
+      setEligibleCount(null)
+      return
+    }
+    const scope = selectedDir === '__ALL__' ? '' : selectedDir
+    getDatasetEligibleCount(Number(selectedDatasetId), scope, 'RECURSIVE')
+      .then((res) => setEligibleCount(res.eligible_count))
+      .catch(() => setEligibleCount(null))
+  }, [selectedDatasetId, selectedDir])
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!selectedDatasetId || !selectedUserId) {
-      alert('Please select both a dataset and an annotator.')
+      setError('Please select both a dataset and an annotator.')
       return
     }
+    if (eligibleCount !== null && eligibleCount === 0) {
+      setError('No unassigned eligible images remain in this dataset/scope.')
+      return
+    }
+    setError(null)
     setSubmitting(true)
     try {
-      const payload: {
-        dataset_id: number
-        assignee_id: number
-        target_file_count: number
-        directory_paths?: string[]
-      } = {
+      const payload = {
         dataset_id: Number(selectedDatasetId),
-        assignee_id: Number(selectedUserId),
-        target_file_count: Number(targetCount),
-      }
-      if (selectedDir && selectedDir !== '__ALL__') {
-        payload.directory_paths = [selectedDir]
+        annotator_id: Number(selectedUserId),
+        requested_count: Number(targetCount),
+        directory_scope: selectedDir === '__ALL__' ? '' : selectedDir,
+        scope_type: 'RECURSIVE',
       }
       const created = await createAssignment(payload)
       navigate(`/annotation/assignments/${created.id}`)
@@ -180,12 +194,19 @@ export function AssignmentNewPage() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="target-count">Target Image Count</Label>
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="target-count">Target Image Count</Label>
+                  {eligibleCount !== null && (
+                    <span className="text-xs text-muted-foreground">
+                      Unassigned available: <strong className="text-foreground">{eligibleCount}</strong>
+                    </span>
+                  )}
+                </div>
                 <Input
                   id="target-count"
                   type="number"
                   min={1}
-                  max={5000}
+                  max={eligibleCount !== null && eligibleCount > 0 ? eligibleCount : 5000}
                   value={targetCount}
                   onChange={(e) => setTargetCount(Number(e.target.value))}
                 />

@@ -31,6 +31,7 @@ export const router = createBrowserRouter([
     element: <AppShell />,
     children: [
       { index: true, element: <DashboardPage /> },
+      { path: 'dashboard', element: <Navigate to="/" replace /> },
       // Primary 5-section unified routes
       { path: 'projects', element: <ProjectsPage /> },
       { path: 'projects/new', element: <ProjectNewPage /> },

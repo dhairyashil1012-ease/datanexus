@@ -48,7 +48,7 @@ SOURCE_PROFILES: dict[SourceType, SourceProfile] = {
         domain_kind="general",
         domain_keywords=frozenset(),
         estimated_archive_gb=0.0,  # lazy batch extraction
-        base_reliability=1.15,     # highest weightage for high-yield Kaggle datasets
+        base_reliability=1.45,     # top weightage so Kaggle completes ahead of Web/other sources
         ocr_capable=True,
     ),
     SourceType.ROBOFLOW: SourceProfile(

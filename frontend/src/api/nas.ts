@@ -11,7 +11,7 @@ import type {
 } from '@/api/types'
 
 export function getNasStatus(): Promise<NasStatus> {
-  return apiFetch<NasStatus>('/curation/nas/status')
+  return apiFetch<NasStatus>('/nas/status')
 }
 
 export function getNasConfig(): Promise<NasConfig> {

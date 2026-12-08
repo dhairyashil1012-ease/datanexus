@@ -111,13 +111,23 @@ class NasConfigResponse(BaseModel):
     updated_at: datetime | None = None
 
 
+class NasReachabilityStatus(BaseModel):
+    connected: bool = False
+    latency_ms: float | None = None
+
+
 class NasStatusResponse(BaseModel):
+    status: Literal["CONNECTED", "DISCONNECTED", "UNKNOWN"] = "UNKNOWN"
+    is_connected: bool = False
     configured: bool
     connected: bool
     protocol: NasProtocol | None = None
     host: str | None = None
     port: int | None = None
     latency_ms: float | None = None
+    reachability: NasReachabilityStatus | None = None
+    checked_at: str | None = None
+    is_stale: bool = False
     message: str | None = None
 
 

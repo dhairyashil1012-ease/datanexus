@@ -41,38 +41,45 @@ export function AssetDetailDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="w-[95vw] max-w-3xl lg:max-w-4xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            {asset.source_item_id}
-            <Badge variant={assetStatusVariant[asset.status]}>{assetStatusLabels[asset.status]}</Badge>
+          <DialogTitle className="flex flex-wrap items-center gap-2 pr-8 min-w-0">
+            <span className="min-w-0 break-all text-sm sm:text-base font-semibold">
+              {asset.source_item_id}
+            </span>
+            <Badge className="shrink-0" variant={assetStatusVariant[asset.status]}>
+              {assetStatusLabels[asset.status]}
+            </Badge>
           </DialogTitle>
         </DialogHeader>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div className="flex aspect-square items-center justify-center overflow-hidden rounded-md bg-muted">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 items-start">
+          <div className="flex min-h-[240px] max-h-[55vh] w-full items-center justify-center overflow-hidden rounded-lg border bg-muted/60 p-2">
             {url ? (
-              <img src={url} alt="" className="h-full w-full object-contain" />
+              <img src={url} alt="" className="max-h-[52vh] w-full object-contain" />
             ) : (
               <span className="text-sm text-muted-foreground">Loading…</span>
             )}
           </div>
 
-          <div className="flex flex-col gap-2 text-sm">
-            <Field label="Source" value={sourceTypeLabels[asset.source_type]} />
-            <Field label="Dataset" value={asset.dataset_identifier ?? '—'} />
-            <Field label="License" value={asset.license ?? '—'} />
-            <Field label="Resolution" value={asset.width && asset.height ? `${asset.width}×${asset.height}` : '—'} />
-            <Field label="Format" value={asset.file_format ?? '—'} />
-            <Field label="Annotation" value={annotationFormatLabels[asset.annotation_format]} />
-            <Field
-              label="Relevance score"
-              value={asset.relevance_score !== null ? `${(asset.relevance_score * 100).toFixed(1)}%` : '—'}
-            />
-            <Field label="Discovered" value={formatDateTime(asset.discovered_at)} />
-            <Field label="Promoted" value={asset.promoted_at ? formatDateTime(asset.promoted_at) : '—'} />
+          <div className="flex flex-col justify-between gap-4 text-sm min-w-0">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-3">
+              <Field label="Source" value={sourceTypeLabels[asset.source_type]} />
+              <Field label="Dataset" value={asset.dataset_identifier ?? '—'} />
+              <Field label="License" value={asset.license ?? '—'} />
+              <Field label="Resolution" value={asset.width && asset.height ? `${asset.width}×${asset.height}` : '—'} />
+              <Field label="Format" value={asset.file_format ?? '—'} />
+              <Field label="Annotation" value={annotationFormatLabels[asset.annotation_format]} />
+              <Field
+                label="Relevance score"
+                value={asset.relevance_score !== null ? `${(asset.relevance_score * 100).toFixed(1)}%` : '—'}
+              />
+              <Field label="Discovered" value={formatDateTime(asset.discovered_at)} />
+              <Field label="Promoted" value={asset.promoted_at ? formatDateTime(asset.promoted_at) : '—'} />
+            </div>
+
             {asset.source_url && (
-              <div className="flex flex-col gap-0.5">
+              <div className="flex flex-col gap-0.5 min-w-0">
                 <span className="text-xs text-muted-foreground">Source URL</span>
                 <a
                   href={asset.source_url}
@@ -85,7 +92,7 @@ export function AssetDetailDialog({
               </div>
             )}
 
-            <div className="mt-auto flex items-center gap-2 pt-2">
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t">
               <Button type="button" size="sm" variant="outline" className="gap-1.5" disabled={downloading} onClick={handleDownload}>
                 {downloading ? <Loader2Icon className="size-4 animate-spin" /> : <DownloadIcon className="size-4" />}
                 Download

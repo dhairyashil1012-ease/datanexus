@@ -78,6 +78,10 @@ celery_app.conf.update(
             "task": "app.tasks.batch_orchestration.reconcile_batch_lifecycle",
             "schedule": 300.0,
         },
+        "nas-health-monitor": {
+            "task": "app.tasks.nas_tasks.monitor_nas_health",
+            "schedule": get_settings().nas_health_check_interval_seconds,
+        },
     },
 )
 

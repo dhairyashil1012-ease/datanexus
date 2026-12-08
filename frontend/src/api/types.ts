@@ -468,13 +468,23 @@ export interface NasTestResult {
   sample_files: string[]
 }
 
+export type NasHealthState = 'CONNECTED' | 'DISCONNECTED' | 'UNKNOWN'
+
 export interface NasStatus {
+  status?: NasHealthState
+  is_connected?: boolean
   configured: boolean
   connected: boolean
   protocol: NasProtocol | null
   host: string | null
   port: number | null
   latency_ms: number | null
+  reachability?: {
+    connected: boolean
+    latency_ms: number | null
+  } | null
+  checked_at?: string | null
+  is_stale?: boolean
   message: string | null
 }
 

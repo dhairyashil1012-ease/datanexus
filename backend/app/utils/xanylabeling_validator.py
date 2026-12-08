@@ -457,18 +457,19 @@ def normalize_xanylabeling_payload(
                 "score": float(shape["score"]) if _is_finite_number(shape.get("score")) else None,
                 "points": clean_pts,
                 "group_id": shape.get("group_id"),
-                "description": shape.get("description"),
                 "difficult": bool(shape.get("difficult", False)),
                 "shape_type": str(shape.get("shape_type") or "rectangle"),
                 "flags": dict(shape_flags) if isinstance(shape_flags, dict) else {},
                 "attributes": dict(shape_attrs) if isinstance(shape_attrs, dict) else {},
             }
+            if shape.get("description"):
+                norm_shape["description"] = shape.get("description")
             norm_shapes.append(norm_shape)
 
     version = src.get("version")
     norm_version = str(version).strip() if isinstance(version, str) and version.strip() else DEFAULT_XANYLABELING_VERSION
 
-    return {
+    payload: Dict[str, Any] = {
         "version": norm_version,
         "flags": norm_flags,
         "shapes": norm_shapes,
@@ -476,8 +477,10 @@ def normalize_xanylabeling_payload(
         "imageData": None,
         "imageHeight": int(height),
         "imageWidth": int(width),
-        "description": src.get("description"),
     }
+    if src.get("description"):
+        payload["description"] = src.get("description")
+    return payload
 
 
 def _find_matching_image(

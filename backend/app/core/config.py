@@ -93,6 +93,8 @@ class Settings(BaseSettings):
     staging_max_disk_percent: int = 90
 
     # -- NAS Direct Connection (SFTP / SMB) ----------------------------------
+    nas_health_check_interval_seconds: float = 15.0
+    nas_health_stale_ttl_seconds: float = 60.0
     nas_storage_type: str = "sftp"
     nas_host: Optional[str] = None
     nas_port: int = 22

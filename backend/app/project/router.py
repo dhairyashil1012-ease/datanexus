@@ -28,6 +28,8 @@ from app.project.schemas import (
     ProjectStatisticsResponse,
     ProjectUpdateRequest,
     ProjectAssetEligibilitySummary,
+    ProjectBatchCreateRequest,
+    ProjectBatchCreateResponse,
     AiPredictionResponse,
     AnnotationReviewResponse,
     AnnotationReviewActionRequest,
@@ -46,6 +48,28 @@ def get_dashboard_metrics(
 ):
     """Get global platform aggregated metrics for the unified dashboard."""
     return ProjectService.get_global_dashboard_metrics(db)
+
+
+@router.get("/dashboard/assignment-overview")
+def get_global_assignment_overview(
+    current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "REVIEWER"])),
+    db: Session = Depends(get_db),
+):
+    """Get project-level and annotator-level assignment distribution across all projects."""
+    return ProjectService.get_project_assignment_overview(db)
+
+
+@router.get("/{project_id}/assignment-overview")
+def get_project_assignment_overview(
+    project_id: uuid.UUID,
+    current_user: User = Depends(require_role(["SUPER_ADMIN", "ADMIN", "DATA_ENGINEER", "REVIEWER"])),
+    db: Session = Depends(get_db),
+):
+    """Get project-level and annotator-level assignment distribution for one project."""
+    try:
+        return ProjectService.get_project_assignment_overview(db, project_id=project_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -142,6 +166,22 @@ def get_project_asset_eligibility(
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/{project_id}/batches", response_model=ProjectBatchCreateResponse)
+def create_dynamic_project_batches(
+    project_id: uuid.UUID,
+    req: ProjectBatchCreateRequest,
+    current_user: User = Depends(require_role(["DATA_ENGINEER", "SUPER_ADMIN", "ADMIN", "REVIEWER"])),
+    db: Session = Depends(get_db),
+):
+    """Slice eligible project images into exclusive atomic annotation batches."""
+    try:
+        return ProjectService.create_dynamic_project_batches(
+            db, project_id, req, current_user_id=current_user.id
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{project_id}/images", response_model=ProjectImagesResponse)

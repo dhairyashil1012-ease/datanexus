@@ -252,18 +252,11 @@ def build_on_progress(
                     # Trigger processing of the acquired candidate window immediately without waiting for slow sources
                     from app.curation.tasks.orchestration_tasks import check_and_advance_job
                     check_and_advance_job(str(job_id))
-                else:
-                    # Per-source fair-share cap: without this, whichever
-                    # source happens to be fastest (e.g. its data was
-                    # already cached) can single-handedly reach the job's
-                    # whole (buffered) target before the other selected
-                    # sources get a single item accepted — should_stop() is
-                    # job-wide, so that one source's speed silently starves
-                    # every other source of any contribution at all. Capping
-                    # each source's own accepted_count keeps room for the
-                    # rest; sized off the same buffered target as the
-                    # job-wide check above, not the raw target_count, so
-                    # per-source ceilings scale with it consistently.
+                elif not batch_mode:
+                    # Per-source fair-share cap applies only in non-batched multi-source fan-out.
+                    # In batch_mode, CandidateWindow + sequential single-source execution already
+                    # bound each window, whereas comparing lifetime task.accepted_count against
+                    # a small per-batch target permanently locks out high-yield sources like Kaggle.
                     cap = per_source_cap(target, len(job.sources or []))
                     task = task_repo.get(job_source_task_id)
                     if task is not None and task.accepted_count >= cap:

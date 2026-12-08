@@ -43,14 +43,20 @@ export interface DatasetFile {
 
 export interface Assignment {
   id: number
-  name: string
+  name?: string
   dataset_id: number
   dataset_name?: string
-  assignee_id: number
+  assignee_id?: number
+  annotator_id?: number
   assignee_username?: string
   status: string
-  target_file_count: number
+  target_file_count?: number
+  requested_count?: number
+  allocated_count?: number
   completed_count?: number
+  accepted_count?: number
+  rejected_count?: number
+  pending_review_count?: number
   ownership_generation: number
   created_at: string
   updated_at: string
@@ -60,8 +66,12 @@ export interface AssignmentItem {
   id: number
   assignment_id: number
   file_id: number
+  ordinal?: number
   normalized_path?: string
-  status: string
+  file_path?: string
+  item_state?: string
+  status?: string
+  error?: string
   completed_at?: string
 }
 
@@ -173,11 +183,72 @@ export async function getAssignment(id: number): Promise<Assignment & { items?: 
   return apiFetch<Assignment & { items?: AssignmentItem[] }>(`/api/v1/annotation/assignments/${id}`)
 }
 
+export async function getAssignmentItems(id: number): Promise<AssignmentItem[]> {
+  return apiFetch<AssignmentItem[]>(`/api/v1/annotation/assignments/${id}/items`)
+}
+
+export interface AssignmentItemAnnotationPayload {
+  item_id: number
+  assignment_id: number
+  file_id: number
+  file_path: string
+  item_state: string
+  error?: string | null
+  annotation_json: {
+    version?: string
+    flags?: Record<string, unknown>
+    shapes?: Array<{
+      label?: string
+      score?: number
+      points?: number[][]
+      shape_type?: string
+      description?: string
+      flags?: Record<string, unknown>
+    }>
+    imagePath?: string
+    imageHeight?: number
+    imageWidth?: number
+  } | null
+}
+
+export async function getAssignmentItemAnnotation(
+  assignmentId: number,
+  itemId: number
+): Promise<AssignmentItemAnnotationPayload> {
+  return apiFetch<AssignmentItemAnnotationPayload>(
+    `/api/v1/annotation/assignments/${assignmentId}/items/${itemId}/annotation`
+  )
+}
+
+export async function fetchAssignmentImageBlobUrl(assignmentId: number, fileId: number): Promise<string> {
+  const token = localStorage.getItem('nas_token') || ''
+  const resp = await fetch(`/api/v1/annotation/assignments/${assignmentId}/images/${fileId}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  if (!resp.ok) {
+    throw new Error(`Failed to load image (HTTP ${resp.status})`)
+  }
+  const blob = await resp.blob()
+  return URL.createObjectURL(blob)
+}
+
+export async function getDatasetEligibleCount(
+  datasetId: number,
+  scope = '',
+  scopeType = 'RECURSIVE'
+): Promise<{ dataset_id: number; scope: string; scope_type: string; eligible_count: number }> {
+  return apiFetch(`/api/v1/annotation/datasets/${datasetId}/eligible-count`, {
+    query: { scope, scope_type: scopeType },
+  })
+}
+
 export async function createAssignment(payload: {
   dataset_id: number
-  assignee_id: number
-  target_file_count: number
-  directory_paths?: string[]
+  annotator_id: number
+  requested_count: number
+  directory_scope?: string
+  scope_type?: string
+  batch_size?: number
 }): Promise<Assignment> {
   return apiFetch<Assignment>('/api/v1/annotation/assignments', {
     method: 'POST',
@@ -191,8 +262,95 @@ export async function cancelAssignment(id: number): Promise<{ status: string }> 
   })
 }
 
+export async function pauseAssignment(id: number): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/v1/annotation/assignments/${id}/pause`, {
+    method: 'POST',
+  })
+}
+
+export async function resumeAssignment(id: number): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/v1/annotation/assignments/${id}/resume`, {
+    method: 'POST',
+  })
+}
+
+export async function approveAssignmentCompletion(id: number): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/v1/annotation/assignments/${id}/approve-completion`, {
+    method: 'POST',
+  })
+}
+
+export async function denyAssignmentCompletion(id: number, reason?: string): Promise<{ status: string }> {
+  return apiFetch<{ status: string }>(`/api/v1/annotation/assignments/${id}/deny-completion`, {
+    method: 'POST',
+    body: { reason: reason || 'Needs further review' },
+  })
+}
+
+export interface AssignmentReviewSummary {
+  assignment_id: number
+  dataset_id: number
+  dataset_name: string
+  annotator_id: number
+  annotator_username: string
+  status: string
+  total_assigned: number
+  completed: number
+  accepted: number
+  rejected: number
+  pending_review: number
+}
+
+export interface SubmissionReviewItem {
+  item_id: number
+  assignment_id: number
+  dataset_id: number
+  dataset_name: string
+  annotator_id: number
+  annotator_username: string
+  file_id: number
+  file_path: string
+  item_state: string
+  rejection_comment?: string | null
+  submission_id?: number | null
+  shapes_count: number
+  labels: string[]
+  submitted_at?: string | null
+}
+
+export async function getReviewSummary(
+  assignmentId?: number,
+  stateFilter?: string
+): Promise<{ assignments: AssignmentReviewSummary[]; items: SubmissionReviewItem[] }> {
+  return apiFetch('/api/v1/annotation/submissions/review-summary', {
+    query: {
+      ...(assignmentId !== undefined ? { assignment_id: assignmentId } : {}),
+      ...(stateFilter ? { state_filter: stateFilter } : {}),
+    },
+  })
+}
+
+export async function decideItemReview(
+  itemId: number,
+  decision: 'ACCEPT' | 'REJECT' | 'DUMP',
+  comment?: string
+): Promise<{ status: string; item_id: number; item_state: string; assignment_status: string; comment?: string }> {
+  return apiFetch(`/api/v1/annotation/submissions/reviews/${itemId}/decide`, {
+    method: 'POST',
+    body: { decision, comment },
+  })
+}
+
+export async function dispatchRejectedToAnnotator(
+  assignmentId: number
+): Promise<{ status: string; assignment_id: number; annotator_id: number; dispatched_count: number; assignment_status: string }> {
+  return apiFetch(`/api/v1/annotation/submissions/assignments/${assignmentId}/dispatch-rejected`, {
+    method: 'POST',
+  })
+}
+
 export async function listReviewQueue(): Promise<ReviewItem[]> {
-  return apiFetch<ReviewItem[]>('/api/v1/annotation/reviews')
+  return apiFetch<ReviewItem[]>('/api/v1/annotation/submissions/reviews')
 }
 
 export async function decideReview(

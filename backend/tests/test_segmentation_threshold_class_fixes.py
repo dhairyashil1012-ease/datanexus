@@ -285,7 +285,9 @@ def test_segmentation_never_emits_source_bbox_and_ignores_davis_mislabels(db_ses
     for aid in (davis_id, oi_id):
         jdata = json.loads((local_ds / ds.name / "images" / f"{aid}.json").read_text(encoding="utf-8"))
         assert len(jdata["shapes"]) == 1
-        assert jdata["shapes"][0]["description"].startswith("SAM 3 segmentation mask")
+        assert "description" not in jdata["shapes"][0]
+        assert "description" not in jdata
+        assert jdata["shapes"][0]["flags"].get("auto_annotated") is True
         assert len(jdata["shapes"][0]["points"]) > 4
 
     rf_data = json.loads((local_ds / ds.name / "images" / f"{rf_id}.json").read_text(encoding="utf-8"))

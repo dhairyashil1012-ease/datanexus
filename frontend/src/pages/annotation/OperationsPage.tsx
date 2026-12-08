@@ -4,21 +4,21 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { listSyncJobs, SyncJobRecord } from '@/api/annotation'
+import { useNasStatus } from '@/hooks/useNasStatus'
 import { HardDriveIcon, RefreshCwIcon, ServerIcon } from 'lucide-react'
 
 export function OperationsPage() {
-  const [nasStatus, setNasStatus] = useState<Record<string, unknown> | null>(null)
+  const { data: nasStatus, refetch: refetchNas } = useNasStatus()
   const [recentJobs, setRecentJobs] = useState<SyncJobRecord[]>([])
   const [loading, setLoading] = useState(true)
 
   const loadData = async () => {
     try {
       setLoading(true)
-      const [nasResp, jobs] = await Promise.all([
-        fetch('/api/v1/nas/status', { credentials: 'include' }).then((r) => r.json()).catch(() => null),
+      const [jobs] = await Promise.all([
         listSyncJobs(),
+        refetchNas(),
       ])
-      setNasStatus(nasResp)
       setRecentJobs(jobs.slice(0, 5))
     } catch {
       // Ignored
@@ -56,14 +56,16 @@ export function OperationsPage() {
                 <div className="space-y-3">
                   <div className="flex items-center gap-2">
                     <span className="text-2xl font-bold">
-                      {nasStatus?.connected ? 'Connected' : 'Disconnected / Mock Mode'}
+                      {nasStatus?.status || (nasStatus?.connected ? 'CONNECTED' : 'UNKNOWN')}
                     </span>
                     <Badge variant={nasStatus?.connected ? 'default' : 'secondary'}>
-                      {nasStatus?.connected ? 'Online' : 'Mock'}
+                      {nasStatus?.is_stale ? 'Stale' : nasStatus?.connected ? 'Online' : 'Offline'}
                     </Badge>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Backend: {String(nasStatus?.backend || 'rclone / local-mock')}
+                    Protocol: {nasStatus?.protocol || 'unconfigured'}
+                    {nasStatus?.host ? ` · ${nasStatus.host}:${nasStatus.port ?? ''}` : ''}
+                    {nasStatus?.checked_at ? ` · Checked ${new Date(nasStatus.checked_at).toLocaleTimeString()}` : ''}
                   </p>
                 </div>
               )}

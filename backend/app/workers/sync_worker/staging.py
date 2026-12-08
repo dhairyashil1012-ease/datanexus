@@ -56,18 +56,27 @@ def prepare_assignment_workspace(
         rel_workspace_dir = f"{nas_main_dir}/{annotator.username}/assignment_{assignment.id}"
 
     # Determine execution mode: Mock directory or real Rclone remote
+    if assignment.status == "CANCELLED":
+        logger.info(f"Skipping assignment workspace staging for cancelled assignment {assignment_id}.")
+        return False
+
+    from app.annotation.nas_service import is_local_dataset_path, resolve_local_storage_path
+
     rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
-    is_mock = mock_base_dir is not None or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
+    local_dataset = is_local_dataset_path(dataset.remote_path)
+    is_mock = mock_base_dir is not None or local_dataset or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
 
     if is_mock:
-        if dataset.remote_path and Path(dataset.remote_path).exists():
-            dataset_source_root = Path(dataset.remote_path)
-            base_path = Path("/data")
-        else:
-            base_path = mock_base_dir if mock_base_dir else Path("/tmp/nas_annotation_mock")
-            dataset_source_root = (base_path / dataset.remote_path.lstrip("/")).resolve()
-
-        workspace_full = (base_path / rel_workspace_dir).resolve()
+        dataset_source_root = resolve_local_storage_path(
+            dataset.remote_path or "",
+            mock_base_dir=mock_base_dir,
+            local_dataset=local_dataset,
+        )
+        workspace_full = resolve_local_storage_path(
+            rel_workspace_dir,
+            mock_base_dir=mock_base_dir,
+            local_dataset=local_dataset,
+        )
         images_dir = workspace_full / "images"
         metadata_dir = workspace_full / "metadata"
 
@@ -78,7 +87,14 @@ def prepare_assignment_workspace(
         staged_manifest_items = []
         for item, file_record in items:
             src_file = dataset_source_root / file_record.normalized_path
-            dst_file = images_dir / file_record.normalized_path
+            actual_rel_path = file_record.normalized_path
+            if not src_file.exists() and src_file.parent.is_dir():
+                for cand in src_file.parent.glob(f"{src_file.stem}.*"):
+                    if cand.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+                        src_file = cand
+                        actual_rel_path = str(Path(file_record.normalized_path).with_suffix(cand.suffix.lower()))
+                        break
+            dst_file = images_dir / actual_rel_path
             dst_file.parent.mkdir(parents=True, exist_ok=True)
 
             if src_file.exists():
@@ -97,7 +113,7 @@ def prepare_assignment_workspace(
                 "item_id": item.id,
                 "file_id": file_record.id,
                 "ordinal": item.ordinal,
-                "relative_path": file_record.normalized_path,
+                "relative_path": actual_rel_path,
                 "size": actual_size,
                 "fingerprint": file_record.fingerprint,
             })
@@ -133,24 +149,23 @@ def prepare_assignment_workspace(
         cache_images.mkdir(parents=True, exist_ok=True)
 
         cache_manifest_items = []
-        for item, file_record in items:
-            source = images_dir / file_record.normalized_path
-            destination = cache_images / file_record.normalized_path
+        for m_item in staged_manifest_items:
+            rel_path = m_item["relative_path"]
+            source = images_dir / rel_path
+            destination = cache_images / rel_path
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(str(source), str(destination))
+            src_json = source.with_suffix(".json")
+            if src_json.exists():
+                shutil.copy2(str(src_json), str(destination.with_suffix(".json")))
             actual_size = destination.stat().st_size
-            if actual_size != file_record.size:
-                raise RuntimeError(
-                    f"Cache verification size mismatch for {file_record.normalized_path}: "
-                    f"expected {file_record.size}, found {actual_size}"
-                )
             cache_manifest_items.append({
-                "item_id": item.id,
-                "file_id": file_record.id,
-                "ordinal": item.ordinal,
-                "relative_path": file_record.normalized_path,
+                "item_id": m_item["item_id"],
+                "file_id": m_item["file_id"],
+                "ordinal": m_item["ordinal"],
+                "relative_path": rel_path,
                 "size": actual_size,
-                "fingerprint": file_record.fingerprint,
+                "fingerprint": m_item["fingerprint"],
             })
 
         cache_manifest = {

@@ -103,58 +103,14 @@ def _probe_nas_connection(config: NasConfig) -> tuple[bool, float | None, str | 
 
 @router.get("/status", response_model=NasStatusResponse)
 def get_nas_status(db: Session = Depends(get_db)):
-    """Lightweight live health status check with in-memory caching (10s TTL).
+    """Return centralized cached NAS health status from Redis.
 
-    Pings NAS every 15s from client without flooding requests or session slots.
-    When NAS reconnects after being offline, automatically resets transfer cooldown
-    and triggers reconcile_nas_transfers to offload buffered data in one go.
+    Never executes TCP socket checks or Rclone commands.
     """
-    global _STATUS_CACHE, _LAST_KNOWN_CONNECTED
+    from app.core.services.nas_health_service import get_cached_nas_status
 
-    now = time.monotonic()
-    with _STATUS_LOCK:
-        if "status" in _STATUS_CACHE:
-            cached_at, cached_resp = _STATUS_CACHE["status"]
-            if now - cached_at < _STATUS_CACHE_TTL_S:
-                return cached_resp
-
-        config = NasConfigService(db).get()
-        if config is None or (not config.host and config.protocol != "local"):
-            resp = NasStatusResponse(
-                configured=False,
-                connected=False,
-                message="NAS not configured",
-            )
-            _STATUS_CACHE["status"] = (now, resp)
-            return resp
-
-        connected, latency_ms, error_msg = _probe_nas_connection(config)
-
-        if _LAST_KNOWN_CONNECTED is False and connected is True:
-            # NAS is back online! Clear Redis cooldown and trigger upload reconciliation
-            try:
-                from app.core.redis_client import get_redis
-                r = get_redis()
-                r.delete("nas_offload:cooldown")
-                from app.curation.tasks.nas_tasks import reconcile_nas_transfers
-                reconcile_nas_transfers.delay()
-                logger.info("[NAS STATUS] NAS reconnected! Flushed cooldown and dispatched reconcile_nas_transfers.")
-            except Exception as exc:
-                logger.warning(f"[NAS STATUS] Could not trigger reconcile on reconnect: {exc}")
-
-        _LAST_KNOWN_CONNECTED = connected
-
-        resp = NasStatusResponse(
-            configured=True,
-            connected=connected,
-            protocol=config.protocol,
-            host=config.host,
-            port=config.port,
-            latency_ms=latency_ms,
-            message=error_msg,
-        )
-        _STATUS_CACHE["status"] = (now, resp)
-        return resp
+    data = get_cached_nas_status(db)
+    return NasStatusResponse(**{k: data.get(k) for k in NasStatusResponse.model_fields})
 
 
 @router.get("/config", response_model=NasConfigResponse)
@@ -166,6 +122,9 @@ def get_nas_config(db: Session = Depends(get_db)):
 def save_nas_config(body: NasConfigInput, db: Session = Depends(get_db)):
     try:
         config = NasConfigService(db).save(body)
+        from app.core.services.nas_health_service import invalidate_nas_health_cache
+
+        invalidate_nas_health_cache()
     except NasPasswordRequired as e:
         raise HTTPException(422, str(e)) from e
     except RuntimeError as e:

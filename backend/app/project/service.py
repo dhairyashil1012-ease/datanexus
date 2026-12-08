@@ -4,7 +4,10 @@ from datetime import datetime, timezone
 import logging
 import math
 from pathlib import Path
+import re
 import uuid
+
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import and_, desc, func, or_, select
@@ -724,9 +727,9 @@ class ProjectService:
         if not project:
             raise ValueError(f"Project {project_id} not found")
 
-        # 1. Base query for all assets in project
+        # 1. Base query for all assets in project (only lightweight columns needed)
         base_stmt = (
-            select(Asset)
+            select(Asset.id, Asset.status, Asset.checksum_sha256)
             .join(Job, Job.id == Asset.job_id)
             .where(Job.project_id == project_id)
         )
@@ -745,7 +748,7 @@ class ProjectService:
                 )
             )
 
-        all_matching_assets = db.execute(base_stmt).scalars().all()
+        all_matching_assets = db.execute(base_stmt).all()
         total_assets = len(all_matching_assets)
 
         # 2. Find assets that have already been assigned to active assignments
@@ -756,22 +759,34 @@ class ProjectService:
             .join(Dataset, Dataset.id == Assignment.dataset_id)
             .where(
                 Dataset.project_id == project_id,
-                Assignment.status.in_(["READY", "LEASED", "IN_PROGRESS", "SUBMITTED", "PENDING_REVIEW"]),
+                Assignment.status != "CANCELLED",
             )
         )
         active_file_ids = set(db.execute(active_assignments_stmt).scalars().all())
 
         assigned_asset_ids = set()
         if active_file_ids:
-            # Match by normalized_path containing asset.id or fingerprint
+            # Match by normalized_path containing asset.id or fingerprint in O(N + M)
             claimed_files = db.execute(
                 select(DatasetFile.basename, DatasetFile.fingerprint)
                 .where(DatasetFile.id.in_(active_file_ids))
             ).all()
-            for bname, fp in claimed_files:
-                for a in all_matching_assets:
-                    if str(a.id) in bname or (fp and a.checksum_sha256 == fp):
-                        assigned_asset_ids.add(a.id)
+            claimed_fingerprints = {fp for _, fp in claimed_files if fp}
+            claimed_uuids = set()
+            claimed_stems = set()
+            for bname, _ in claimed_files:
+                if not bname:
+                    continue
+                m = _UUID_RE.search(bname)
+                if m:
+                    claimed_uuids.add(m.group(0).lower())
+                else:
+                    claimed_stems.add(Path(bname).stem.lower())
+
+            for aid_val, _, sha_val in all_matching_assets:
+                aid_str = str(aid_val).lower()
+                if aid_str in claimed_uuids or (sha_val and sha_val in claimed_fingerprints) or aid_str in claimed_stems:
+                    assigned_asset_ids.add(aid_val)
 
         # 3. Categorize assets
         eligible_ids = []
@@ -786,12 +801,12 @@ class ProjectService:
             AssetStatus.PROMOTED,
         }
 
-        for a in all_matching_assets:
-            if a.id in assigned_asset_ids:
+        for aid_val, st_val, _ in all_matching_assets:
+            if aid_val in assigned_asset_ids:
                 continue
-            if a.status in curated_statuses:
-                eligible_ids.append(a.id)
-            elif a.status == AssetStatus.COMPLETED:
+            if st_val in curated_statuses:
+                eligible_ids.append(aid_val)
+            elif st_val == AssetStatus.COMPLETED:
                 completed_count += 1
             else:
                 excluded_count += 1
@@ -863,7 +878,7 @@ class ProjectService:
         if not selected_uuids:
             raise ValueError("Zero eligible assets found for batch creation")
 
-        # 3. Retrieve and validate candidate assets from DB
+        # 3. Retrieve and validate candidate assets from DB (with row lock to prevent concurrent double-claim)
         curated_statuses = (
             AssetStatus.COMPLETED,
             AssetStatus.NAS_VERIFIED,
@@ -871,7 +886,7 @@ class ProjectService:
             AssetStatus.STANDARDIZED,
             AssetStatus.PROMOTED,
         )
-        assets = db.execute(
+        assets_stmt = (
             select(Asset)
             .join(Job, Job.id == Asset.job_id)
             .where(
@@ -882,47 +897,75 @@ class ProjectService:
                 )
             )
             .order_by(Asset.discovered_at.asc())
-        ).scalars().all()
+        )
+        try:
+            assets_stmt = assets_stmt.with_for_update(of=Asset, skip_locked=True)
+        except Exception:
+            pass
+        assets = db.execute(assets_stmt).scalars().all()
 
         if not assets:
             raise ValueError("None of the specified assets are in eligible curated status")
 
-        # 4. Check for existing active assignments to prevent double assignment
-        # Build set of already-staged filenames
+        # 4. Strictly exclude any image already assigned (active, submitted, rejected, or completed)
+        from app.annotation.models import ActiveImageClaim
+
         active_items_stmt = (
             select(DatasetFile.basename)
             .join(AssignmentItem, AssignmentItem.file_id == DatasetFile.id)
             .join(Assignment, Assignment.id == AssignmentItem.assignment_id)
             .where(
                 Assignment.dataset_id == dataset.id,
-                Assignment.status.in_(["READY", "LEASED", "IN_PROGRESS", "SUBMITTED", "PENDING_REVIEW"]),
+                Assignment.status != "CANCELLED",
             )
         )
-        active_basenames = set(db.execute(active_items_stmt).scalars().all())
+        claimed_stmt = (
+            select(DatasetFile.basename)
+            .join(ActiveImageClaim, ActiveImageClaim.file_id == DatasetFile.id)
+            .where(DatasetFile.dataset_id == dataset.id)
+        )
+        active_stems = {
+            Path(bn).stem
+            for bn in (
+                list(db.execute(active_items_stmt).scalars().all())
+                + list(db.execute(claimed_stmt).scalars().all())
+            )
+            if bn
+        }
 
-        filtered_assets = []
-        for a in assets:
-            fname = f"{a.id}.jpg"
-            if fname not in active_basenames:
-                filtered_assets.append(a)
+        filtered_assets = [a for a in assets if str(a.id) not in active_stems]
 
         if not filtered_assets:
-            raise ValueError("All selected assets are already in active annotation assignments")
+            raise ValueError("All selected assets are already assigned to annotators")
+
+        requested_total = req.max_images if req.max_images is not None else len(filtered_assets)
+        if requested_total <= 0:
+            raise ValueError("Total number of images must be a positive integer")
+        if req.images_per_batch > requested_total:
+            raise ValueError(
+                f"Batch size ({req.images_per_batch}) cannot exceed total images to assign ({requested_total})"
+            )
+        if len(filtered_assets) < requested_total:
+            raise ValueError(
+                f"Requested {requested_total} images, but only {len(filtered_assets)} unassigned images are available."
+            )
+
+        filtered_assets = filtered_assets[:requested_total]
 
         total_assets = len(filtered_assets)
         batch_size = req.images_per_batch
         num_batches = math.ceil(total_assets / batch_size)
 
-        # 5. Resolve Annotator user if requested
-        annotator_username = None
-        if req.annotator_user_id:
-            user = db.execute(select(User).where(User.id == req.annotator_user_id)).scalar_one_or_none()
-            if not user:
-                raise ValueError(f"Annotator user #{req.annotator_user_id} not found")
-            annotator_username = user.username
-
-        # Default system annotator if unassigned
-        assignee_id = req.annotator_user_id or current_user_id
+        # 5. Require a valid active annotator
+        if not req.annotator_user_id:
+            raise ValueError("An annotator must be selected to assign batches.")
+        user = db.execute(
+            select(User).where(User.id == req.annotator_user_id, User.is_active.is_(True))
+        ).scalar_one_or_none()
+        if not user:
+            raise ValueError(f"Annotator user #{req.annotator_user_id} not found or inactive")
+        annotator_username = user.username
+        assignee_id = user.id
 
         # 6. Create Batch Records & Slices
         created_batches: List[BatchDistributionItem] = []
@@ -957,21 +1000,38 @@ class ProjectService:
             db.add(assignment)
             db.flush()
 
-            # Create DatasetFiles and AssignmentItems for each slice
+            # Reuse existing DatasetFiles (matching actual image extension) or create with real extension
             for ord_idx, a in enumerate(batch_assets, start=1):
-                clean_rel = f"images/{a.id}.jpg"
-                file = DatasetFile(
-                    dataset_id=dataset.id,
-                    normalized_path=clean_rel,
-                    basename=f"{a.id}.jpg",
-                    extension=".jpg",
-                    category="IMAGE",
-                    catalog_version="v1",
-                    file_state="ASSIGNED" if req.annotator_user_id else "ELIGIBLE",
-                    fingerprint=a.checksum_sha256,
-                )
-                db.add(file)
-                db.flush()
+                file = db.execute(
+                    select(DatasetFile).where(
+                        DatasetFile.dataset_id == dataset.id,
+                        DatasetFile.category == "IMAGE",
+                        DatasetFile.normalized_path.like(f"images/{a.id}.%"),
+                    )
+                ).scalar_one_or_none()
+                if file is None:
+                    ext = Path(str(a.nas_path)).suffix.lower() if a.nas_path else ".jpg"
+                    if ext not in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+                        ext = ".jpg"
+                    ds_img_dir = Path("/data/datasets") / dataset.name / "images"
+                    if ds_img_dir.is_dir():
+                        for cand in ds_img_dir.glob(f"{a.id}.*"):
+                            if cand.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+                                ext = cand.suffix.lower()
+                                break
+                    clean_rel = f"images/{a.id}{ext}"
+                    file = DatasetFile(
+                        dataset_id=dataset.id,
+                        normalized_path=clean_rel,
+                        basename=f"{a.id}{ext}",
+                        extension=ext,
+                        category="IMAGE",
+                        catalog_version=dataset.current_catalog_version or "v1",
+                        file_state="ELIGIBLE",
+                        fingerprint=a.checksum_sha256,
+                    )
+                    db.add(file)
+                    db.flush()
 
                 item = AssignmentItem(
                     assignment_id=assignment.id,
@@ -980,6 +1040,38 @@ class ProjectService:
                     item_state="PENDING",
                 )
                 db.add(item)
+
+                if req.annotator_user_id:
+                    existing_claim = db.execute(
+                        select(ActiveImageClaim).where(ActiveImageClaim.file_id == file.id)
+                    ).scalar_one_or_none()
+                    if existing_claim is None:
+                        db.add(
+                            ActiveImageClaim(
+                                file_id=file.id,
+                                assignment_id=assignment.id,
+                                annotator_id=assignee_id,
+                                claim_generation=1,
+                            )
+                        )
+                    file.file_state = "ASSIGNED"
+
+            if req.annotator_user_id:
+                from app.annotation.models import SyncJob
+
+                db.add(
+                    SyncJob(
+                        job_type="PREPARE_ASSIGNMENT",
+                        status="QUEUED",
+                        payload={
+                            "assignment_id": assignment.id,
+                            "dataset_id": dataset.id,
+                            "annotator_id": assignee_id,
+                            "file_count": len(batch_assets),
+                        },
+                        idempotency_key=f"prepare_assign_{assignment.id}",
+                    )
+                )
 
             created_batches.append(
                 BatchDistributionItem(
@@ -1174,6 +1266,116 @@ class ProjectService:
         return summaries
 
     @classmethod
+    def get_project_assignment_overview(cls, db: Session, project_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        """Return project-level and per-annotator batch/image distribution metrics."""
+        proj_query = select(Project)
+        if project_id is not None:
+            proj_query = proj_query.where(Project.id == project_id)
+        projects = db.execute(proj_query.order_by(desc(Project.created_at))).scalars().all()
+        if project_id is not None and not projects:
+            raise ValueError(f"Project {project_id} not found")
+
+        project_summaries = []
+        annotator_rows = []
+
+        for proj in projects:
+            elig = cls.get_project_asset_eligibility(db, proj.id)
+            ds_ids = db.execute(select(Dataset.id).where(Dataset.project_id == proj.id)).scalars().all()
+
+            assigns = []
+            if ds_ids:
+                assigns = db.execute(
+                    select(Assignment, User.username)
+                    .outerjoin(User, User.id == Assignment.annotator_id)
+                    .where(Assignment.dataset_id.in_(ds_ids), Assignment.status != "CANCELLED")
+                    .order_by(Assignment.id.asc())
+                ).all()
+
+            total_assigned = sum(a.allocated_count for a, _ in assigns)
+            total_images = total_assigned + elig.eligible_assets
+            annotator_ids = {a.annotator_id for a, _ in assigns}
+
+            proj_completed = 0
+            proj_pending_review = 0
+            proj_accepted = 0
+            proj_rejected = 0
+
+            # Batch-fetch item_state counts for all assignments in this project in 1 query
+            counts_by_assign: Dict[int, Dict[str, int]] = {}
+            if assigns:
+                a_ids = [a.id for a, _ in assigns]
+                sc_all = db.execute(
+                    select(AssignmentItem.assignment_id, AssignmentItem.item_state, func.count(AssignmentItem.id))
+                    .where(AssignmentItem.assignment_id.in_(a_ids))
+                    .group_by(AssignmentItem.assignment_id, AssignmentItem.item_state)
+                ).all()
+                for aid_val, st, cnt in sc_all:
+                    counts_by_assign.setdefault(aid_val, {})[str(st).upper()] = int(cnt)
+
+            per_ann: Dict[int, Dict[str, Any]] = {}
+            for a, uname in assigns:
+                sc = counts_by_assign.get(a.id, {})
+                acc = sc.get("VERIFIED_COMPLETE", 0) + sc.get("COMPLETED", 0)
+                rej = sc.get("REJECTED", 0)
+                pend_rev = sc.get("SUBMITTED", 0) + sc.get("UPLOAD_PENDING", 0) + sc.get("BACKGROUND_DECLARED", 0)
+                comp = acc + pend_rev
+                rem = max(0, a.allocated_count - acc - pend_rev)
+
+                proj_completed += comp
+                proj_pending_review += pend_rev
+                proj_accepted += acc
+                proj_rejected += rej
+
+                entry = per_ann.setdefault(
+                    a.annotator_id,
+                    {
+                        "annotator_id": a.annotator_id,
+                        "annotator_username": uname or f"User #{a.annotator_id}",
+                        "project_id": str(proj.id),
+                        "project_name": proj.name,
+                        "total_assigned": 0,
+                        "batches_count": 0,
+                        "batches": [],
+                        "completed": 0,
+                        "pending_review": 0,
+                        "accepted": 0,
+                        "rejected": 0,
+                        "remaining_work": 0,
+                    },
+                )
+                entry["total_assigned"] += a.allocated_count
+                entry["batches_count"] += 1
+                entry["batches"].append({
+                    "assignment_id": a.id,
+                    "image_count": a.allocated_count,
+                    "status": a.status,
+                    "pending_review": pend_rev,
+                    "updated_at": a.updated_at.isoformat() if getattr(a, "updated_at", None) else None,
+                })
+                entry["completed"] += comp
+                entry["pending_review"] += pend_rev
+                entry["accepted"] += acc
+                entry["rejected"] += rej
+                entry["remaining_work"] += rem
+
+            project_summaries.append({
+                "project_id": str(proj.id),
+                "project_name": proj.name,
+                "total_images": total_images,
+                "assigned_images": total_assigned,
+                "unassigned_images": elig.eligible_assets,
+                "annotators_count": len(annotator_ids),
+                "batches_count": len(assigns),
+                "completed_images": proj_completed,
+                "pending_review_images": proj_pending_review,
+                "accepted_images": proj_accepted,
+                "rejected_images": proj_rejected,
+            })
+            annotator_rows.extend(per_ann.values())
+
+        return {"projects": project_summaries, "annotators": annotator_rows}
+
+    @classmethod
     def list_project_assignments(cls, db: Session, project_id: uuid.UUID) -> List[ProjectAssignmentSummary]:
         datasets = db.execute(select(Dataset.id).where(Dataset.project_id == project_id)).scalars().all()
         if not datasets:
@@ -1196,9 +1398,15 @@ class ProjectService:
             ).all()
             state_counts = {state: count for state, count in items}
 
-            pending_count = state_counts.get("PENDING", 0) + state_counts.get("LEASED", 0)
-            in_progress_count = state_counts.get("IN_PROGRESS", 0)
-            completed_count = state_counts.get("COMPLETED", 0)
+            pending_count = state_counts.get("PENDING", 0) + state_counts.get("LEASED", 0) + state_counts.get("DOWNLOADING", 0)
+            in_progress_count = state_counts.get("IN_PROGRESS", 0) + state_counts.get("ANNOTATING", 0)
+            completed_count = (
+                state_counts.get("COMPLETED", 0)
+                + state_counts.get("VERIFIED_COMPLETE", 0)
+                + state_counts.get("SUBMITTED", 0)
+                + state_counts.get("UPLOAD_PENDING", 0)
+                + state_counts.get("BACKGROUND_DECLARED", 0)
+            )
             rejected_count = state_counts.get("REJECTED", 0)
 
             summaries.append(
@@ -1221,6 +1429,116 @@ class ProjectService:
                 )
             )
         return summaries
+
+    @classmethod
+    def get_project_assignment_overview(cls, db: Session, project_id: Optional[uuid.UUID] = None) -> Dict[str, Any]:
+        """Return project-level and per-annotator batch/image distribution metrics."""
+        proj_query = select(Project)
+        if project_id is not None:
+            proj_query = proj_query.where(Project.id == project_id)
+        projects = db.execute(proj_query.order_by(desc(Project.created_at))).scalars().all()
+        if project_id is not None and not projects:
+            raise ValueError(f"Project {project_id} not found")
+
+        project_summaries = []
+        annotator_rows = []
+
+        for proj in projects:
+            elig = cls.get_project_asset_eligibility(db, proj.id)
+            ds_ids = db.execute(select(Dataset.id).where(Dataset.project_id == proj.id)).scalars().all()
+
+            assigns = []
+            if ds_ids:
+                assigns = db.execute(
+                    select(Assignment, User.username)
+                    .outerjoin(User, User.id == Assignment.annotator_id)
+                    .where(Assignment.dataset_id.in_(ds_ids), Assignment.status != "CANCELLED")
+                    .order_by(Assignment.id.asc())
+                ).all()
+
+            total_assigned = sum(a.allocated_count for a, _ in assigns)
+            total_images = total_assigned + elig.eligible_assets
+            annotator_ids = {a.annotator_id for a, _ in assigns}
+
+            proj_completed = 0
+            proj_pending_review = 0
+            proj_accepted = 0
+            proj_rejected = 0
+
+            # Batch-fetch item_state counts for all assignments in this project in 1 query
+            counts_by_assign: Dict[int, Dict[str, int]] = {}
+            if assigns:
+                a_ids = [a.id for a, _ in assigns]
+                sc_all = db.execute(
+                    select(AssignmentItem.assignment_id, AssignmentItem.item_state, func.count(AssignmentItem.id))
+                    .where(AssignmentItem.assignment_id.in_(a_ids))
+                    .group_by(AssignmentItem.assignment_id, AssignmentItem.item_state)
+                ).all()
+                for aid_val, st, cnt in sc_all:
+                    counts_by_assign.setdefault(aid_val, {})[str(st).upper()] = int(cnt)
+
+            per_ann: Dict[int, Dict[str, Any]] = {}
+            for a, uname in assigns:
+                sc = counts_by_assign.get(a.id, {})
+                acc = sc.get("VERIFIED_COMPLETE", 0) + sc.get("COMPLETED", 0)
+                rej = sc.get("REJECTED", 0)
+                pend_rev = sc.get("SUBMITTED", 0) + sc.get("UPLOAD_PENDING", 0) + sc.get("BACKGROUND_DECLARED", 0)
+                comp = acc + pend_rev
+                rem = max(0, a.allocated_count - acc - pend_rev)
+
+                proj_completed += comp
+                proj_pending_review += pend_rev
+                proj_accepted += acc
+                proj_rejected += rej
+
+                entry = per_ann.setdefault(
+                    a.annotator_id,
+                    {
+                        "annotator_id": a.annotator_id,
+                        "annotator_username": uname or f"User #{a.annotator_id}",
+                        "project_id": str(proj.id),
+                        "project_name": proj.name,
+                        "total_assigned": 0,
+                        "batches_count": 0,
+                        "batches": [],
+                        "completed": 0,
+                        "pending_review": 0,
+                        "accepted": 0,
+                        "rejected": 0,
+                        "remaining_work": 0,
+                    },
+                )
+                entry["total_assigned"] += a.allocated_count
+                entry["batches_count"] += 1
+                entry["batches"].append({
+                    "assignment_id": a.id,
+                    "image_count": a.allocated_count,
+                    "status": a.status,
+                    "pending_review": pend_rev,
+                    "updated_at": a.updated_at.isoformat() if getattr(a, "updated_at", None) else None,
+                })
+                entry["completed"] += comp
+                entry["pending_review"] += pend_rev
+                entry["accepted"] += acc
+                entry["rejected"] += rej
+                entry["remaining_work"] += rem
+
+            project_summaries.append({
+                "project_id": str(proj.id),
+                "project_name": proj.name,
+                "total_images": total_images,
+                "assigned_images": total_assigned,
+                "unassigned_images": elig.eligible_assets,
+                "annotators_count": len(annotator_ids),
+                "batches_count": len(assigns),
+                "completed_images": proj_completed,
+                "pending_review_images": proj_pending_review,
+                "accepted_images": proj_accepted,
+                "rejected_images": proj_rejected,
+            })
+            annotator_rows.extend(per_ann.values())
+
+        return {"projects": project_summaries, "annotators": annotator_rows}
 
     @classmethod
     def list_project_reviews(

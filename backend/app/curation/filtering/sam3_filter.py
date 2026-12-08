@@ -429,7 +429,13 @@ class Sam3Verifier:
             return OUTCOME_ERROR, None
 
         try:
-            with torch.inference_mode():
+            from contextlib import nullcontext
+            autocast_ctx = (
+                torch.autocast("cuda", dtype=torch.bfloat16)
+                if torch.cuda.is_available()
+                else nullcontext()
+            )
+            with torch.inference_mode(), autocast_ctx:
                 # Reusable image state across multi-class concepts
                 state = self._processor.set_image(pil_img)
 

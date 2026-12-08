@@ -157,18 +157,28 @@ class AssignmentItemOut(BaseModel):
 
 class AssignmentOut(BaseModel):
     id: int
+    name: Optional[str] = None
     dataset_id: int
+    dataset_name: Optional[str] = None
     directory_scope: str
     scope_type: str
     annotator_id: int
+    assignee_id: Optional[int] = None
+    assignee_username: Optional[str] = None
     creator_id: int
     requested_count: int
     allocated_count: int
+    target_file_count: Optional[int] = None
+    completed_count: int = 0
+    accepted_count: int = 0
+    rejected_count: int = 0
+    pending_review_count: int = 0
     batch_size: Optional[int] = None
     status: str
     catalog_version: str
     workspace_path: Optional[str]
     lease_generation: int
+    ownership_generation: Optional[int] = None
     lease_expires_at: Optional[datetime]
     created_at: datetime
     updated_at: datetime
@@ -183,6 +193,8 @@ class AssignmentManifestItem(BaseModel):
     relative_path: str
     size: int
     fingerprint: Optional[str] = None
+    item_state: str = "PENDING"
+    rejection_reason: Optional[str] = None
 
 
 class AssignmentManifest(BaseModel):

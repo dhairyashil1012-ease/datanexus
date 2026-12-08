@@ -59,11 +59,13 @@ def test_connection(
 
 @router.get("/status")
 def get_nas_status():
+    """Return centralized cached NAS health status from Redis.
+
+    Never executes TCP socket checks or Rclone commands.
     """
-    Check cached connectivity to the configured NAS storage remote.
-    Accessible to dashboard clients and annotator workstations for health monitoring.
-    """
-    return test_nas_connection()
+    from app.core.services.nas_health_service import get_cached_nas_status
+
+    return get_cached_nas_status()
 
 
 

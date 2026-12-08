@@ -242,8 +242,11 @@ def upload_and_verify_annotation(
     image_p = Path(clean_subpath)
     json_rel_path = image_p.with_suffix(".json").as_posix()
 
+    from app.annotation.nas_service import is_local_dataset_path, resolve_local_storage_path
+
     rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
-    is_mock = mock_base_dir is not None or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
+    local_dataset = is_local_dataset_path(dataset.remote_path)
+    is_mock = mock_base_dir is not None or local_dataset or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
 
     if settings.ANNOTATION_OUTPUT_POLICY == "SIDECAR_PUBLISH":
         target_rel_dir = dataset.remote_path.strip("/")
@@ -264,8 +267,11 @@ def upload_and_verify_annotation(
     mask_stem = image_p.stem
 
     if is_mock:
-        base_path = mock_base_dir if mock_base_dir else Path("/tmp/nas_annotation_mock")
-        final_file = (base_path / target_json_path).resolve()
+        final_file = resolve_local_storage_path(
+            target_json_path,
+            mock_base_dir=mock_base_dir,
+            local_dataset=local_dataset,
+        )
         final_file.parent.mkdir(parents=True, exist_ok=True)
 
         # Conflict check if publishing to dataset root
@@ -286,11 +292,19 @@ def upload_and_verify_annotation(
             raise RuntimeError("Verification failed: written file size mismatch")
 
         if mask_bytes:
-            mask_dest = (base_path / f"{assignment.workspace_path}/masks/{mask_stem}.png").resolve()
+            mask_dest = resolve_local_storage_path(
+                f"{assignment.workspace_path}/masks/{mask_stem}.png",
+                mock_base_dir=mock_base_dir,
+                local_dataset=local_dataset,
+            )
             mask_dest.parent.mkdir(parents=True, exist_ok=True)
             mask_dest.write_bytes(mask_bytes)
             # Also in main dataset masks dir
-            ds_mask_dest = (base_path / f"{dataset.remote_path.strip('/')}/masks/{mask_stem}.png").resolve()
+            ds_mask_dest = resolve_local_storage_path(
+                f"{dataset.remote_path.strip('/')}/masks/{mask_stem}.png",
+                mock_base_dir=mock_base_dir,
+                local_dataset=local_dataset,
+            )
             ds_mask_dest.parent.mkdir(parents=True, exist_ok=True)
             ds_mask_dest.write_bytes(mask_bytes)
 
@@ -351,10 +365,11 @@ def upload_and_verify_annotation(
         finally:
             Path(tmp_local).unlink(missing_ok=True)
 
-    # Mark item completed
-    item.item_state = "VERIFIED_COMPLETE"
+    # Mark item submitted for admin review
+    item.item_state = "SUBMITTED"
     item.error = None
-    sub.validation_state = "VALID"
+    if sub.validation_state not in ("APPROVED", "REJECTED"):
+        sub.validation_state = "VALID"
     sub.error = None
     db.flush()
 
@@ -479,28 +494,43 @@ def upload_and_verify_annotations_batch(
         db.commit()
         return True
 
+    from app.annotation.nas_service import is_local_dataset_path, resolve_local_storage_path
+
     rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
-    is_mock = mock_base_dir is not None or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
+    local_dataset = is_local_dataset_path(dataset.remote_path)
+    is_mock = mock_base_dir is not None or local_dataset or not rclone_cfg.exists() or rclone_cfg.stat().st_size == 0
     workspace_path = assignment.workspace_path or f"assignments/assignment_{assignment.id}"
 
     if is_mock:
-        base_path = mock_base_dir if mock_base_dir else Path("/tmp/nas_annotation_mock")
-        ws_images = base_path / workspace_path / "images"
-        ws_masks = base_path / workspace_path / "masks"
-        ds_masks = base_path / f"{dataset.remote_path.strip('/')}/masks"
+        ws_dir = resolve_local_storage_path(
+            workspace_path,
+            mock_base_dir=mock_base_dir,
+            local_dataset=local_dataset,
+        )
+        ws_images = ws_dir / "images"
+        ws_masks = ws_dir / "masks"
+        ds_masks = resolve_local_storage_path(
+            f"{dataset.remote_path.strip('/')}/masks",
+            mock_base_dir=mock_base_dir,
+            local_dataset=local_dataset,
+        )
         ws_images.mkdir(parents=True, exist_ok=True)
-        ws_masks.mkdir(parents=True, exist_ok=True)
-        ds_masks.mkdir(parents=True, exist_ok=True)
         for sub, item, json_rel_path in valid_subs:
             dst = ws_images / json_rel_path
             dst.parent.mkdir(parents=True, exist_ok=True)
             src = batch_staging_dir / json_rel_path
             shutil.copy2(str(src), str(dst))
+            if not dst.exists() or dst.stat().st_size != expected_files[json_rel_path]:
+                raise RuntimeError(f"Batch verification size mismatch for {dst}")
             stem = Path(json_rel_path).stem
             src_mask = batch_staging_dir / f"{stem}.png"
             if src_mask.exists():
+                ws_masks.mkdir(parents=True, exist_ok=True)
+                ds_masks.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(str(src_mask), str(ws_masks / f"{stem}.png"))
                 shutil.copy2(str(src_mask), str(ds_masks / f"{stem}.png"))
+        batch_masks_dir = cache_base / f"assignment_{assignment.id}" / "staged_masks"
+        shutil.rmtree(batch_masks_dir, ignore_errors=True)
     else:
         # Real Rclone: Single batch copy + single verify
         config_path = str(rclone_cfg)
@@ -624,11 +654,12 @@ def upload_and_verify_annotations_batch(
     # Clean up local staging directory
     shutil.rmtree(batch_staging_dir, ignore_errors=True)
 
-    # Update database items in one single commit
+    # Update database items in one single commit (submitted for admin review)
     for sub, item, _ in valid_subs:
-        item.item_state = "VERIFIED_COMPLETE"
+        item.item_state = "SUBMITTED"
         item.error = None
-        sub.validation_state = "VALID"
+        if sub.validation_state not in ("APPROVED", "REJECTED"):
+            sub.validation_state = "VALID"
         sub.error = None
 
     db.flush()

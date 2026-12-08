@@ -96,14 +96,107 @@ def download_assigned_image(
                 media_type=media_type,
                 headers={
                     "X-File-Hash": img_hash,
-                    "Content-Disposition": f'attachment; filename="{file_rec.basename}"',
+                    "Content-Disposition": f'inline; filename="{file_rec.basename}"',
                 },
             )
+
+    # Fallback to dataset directory on disk if controller_cache was cleared or stem extension differs
+    ds = getattr(assignment, "dataset", None)
+    if ds and ds.name:
+        ds_img_dir = Path("/data/datasets") / ds.name / "images"
+        candidates = [
+            Path("/data/datasets") / ds.name / file_rec.normalized_path,
+            ds_img_dir / file_rec.basename,
+        ]
+        if ds_img_dir.is_dir():
+            stem = Path(file_rec.basename).stem
+            for cand in ds_img_dir.glob(f"{stem}.*"):
+                if cand.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"):
+                    candidates.append(cand)
+        for cand in candidates:
+            if cand.is_file():
+                data = cand.read_bytes()
+                img_hash = hashlib.sha256(data).hexdigest()
+                mt, _ = mimetypes.guess_type(cand.name)
+                return Response(
+                    content=data,
+                    media_type=mt or media_type,
+                    headers={"X-File-Hash": img_hash, "Content-Disposition": f'inline; filename="{cand.name}"'},
+                )
 
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="Assignment cache is not ready",
     )
+
+
+@router.get("/{assignment_id}/items/{item_id}/annotation")
+def get_assigned_item_annotation(
+    assignment_id: int,
+    item_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return the latest JSON annotation (submission or sidecar) for an assignment item."""
+    from app.annotation.models import AnnotationSubmission
+
+    assignment = db.query(Assignment).filter(Assignment.id == assignment_id).first()
+    if not assignment:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment not found")
+    if current_user.role == "ANNOTATOR" and assignment.annotator_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+
+    item = (
+        db.query(AssignmentItem)
+        .filter(AssignmentItem.id == item_id, AssignmentItem.assignment_id == assignment_id)
+        .first()
+    )
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Assignment item not found")
+
+    file_rec = db.query(DatasetFile).filter(DatasetFile.id == item.file_id).first()
+    if not file_rec:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File record missing")
+
+    annotation_json = None
+    sub = (
+        db.query(AnnotationSubmission)
+        .filter(AnnotationSubmission.assignment_id == assignment_id, AnnotationSubmission.file_id == item.file_id)
+        .order_by(AnnotationSubmission.id.desc())
+        .first()
+    )
+    if sub and sub.raw_content:
+        try:
+            annotation_json = json.loads(sub.raw_content)
+        except Exception:
+            annotation_json = None
+
+    if annotation_json is None:
+        stem = Path(file_rec.basename).stem
+        json_candidates = [
+            get_assignment_cache_path(assignment.id, str(Path(file_rec.normalized_path).with_suffix(".json"))),
+            get_assignment_cache_path(assignment.id, f"{stem}.json"),
+        ]
+        ds = getattr(assignment, "dataset", None)
+        if ds and ds.name:
+            json_candidates.append(Path("/data/datasets") / ds.name / "images" / f"{stem}.json")
+        for jp in json_candidates:
+            if jp.is_file():
+                try:
+                    annotation_json = json.loads(jp.read_text(encoding="utf-8"))
+                    break
+                except Exception:
+                    pass
+
+    return {
+        "item_id": item.id,
+        "assignment_id": assignment_id,
+        "file_id": item.file_id,
+        "file_path": file_rec.normalized_path,
+        "item_state": item.item_state,
+        "error": item.error,
+        "annotation_json": annotation_json,
+    }
 
 
 @router.get("/{assignment_id}/bundle")
@@ -162,7 +255,7 @@ def download_assignment_bundle(
         .join(DatasetFile, AssignmentItem.file_id == DatasetFile.id)
         .filter(
             AssignmentItem.assignment_id == assignment.id,
-            AssignmentItem.item_state.in_(["PENDING", "DOWNLOADING", "ANNOTATING"]),
+            AssignmentItem.item_state.in_(["PENDING", "DOWNLOADING", "ANNOTATING", "REJECTED"]),
         )
         .order_by(AssignmentItem.ordinal.asc())
     )
@@ -204,7 +297,7 @@ def download_assignment_bundle(
 
     first_ord = batch_entries[0][0].ordinal
     last_ord = batch_entries[-1][0].ordinal
-    batch_zip_path = assignment_cache_root / f"bundle_{first_ord}_{last_ord}.zip"
+    batch_zip_path = assignment_cache_root / f"bundle_{first_ord}_{last_ord}_{len(batch_entries)}.zip"
 
     assign_lock = get_assignment_lock(assignment.id)
     with assign_lock:
@@ -212,8 +305,33 @@ def download_assignment_bundle(
             temp_zip = assignment_cache_root / f"bundle_{first_ord}_{last_ord}.tmp.zip"
             try:
                 with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
+                    dataset = getattr(assignment, "dataset", None)
+                    added_names = set()
                     for _, relative_path, cache_path in batch_entries:
                         zf.write(cache_path, arcname=relative_path)
+                        added_names.add(relative_path)
+                        # Include co-located pre-annotated JSON sidecar if present
+                        sidecar_json = cache_path.with_suffix(".json")
+                        if not sidecar_json.is_file() and dataset:
+                            ds_sidecar = Path("/data/datasets") / dataset.name / "images" / f"{cache_path.stem}.json"
+                            if ds_sidecar.is_file():
+                                sidecar_json = ds_sidecar
+                        if sidecar_json.is_file():
+                            json_arc = str(Path(relative_path).with_suffix(".json"))
+                            if json_arc not in added_names:
+                                zf.write(sidecar_json, arcname=json_arc)
+                                added_names.add(json_arc)
+
+                    # Include classes.txt if present in dataset or cache
+                    if dataset:
+                        for cls_candidate in (
+                            assignment_cache_root / "classes.txt",
+                            Path("/data/datasets") / dataset.name / "classes.txt",
+                        ):
+                            if cls_candidate.is_file() and "classes.txt" not in added_names:
+                                zf.write(cls_candidate, arcname="classes.txt")
+                                added_names.add("classes.txt")
+                                break
                 temp_zip.replace(batch_zip_path)
             finally:
                 if temp_zip.exists():

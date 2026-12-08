@@ -115,6 +115,34 @@ def resolve_rclone_config_path() -> str:
     return cfg
 
 
+def is_local_dataset_path(remote_path: Optional[str]) -> bool:
+    """Return True when remote_path resides on local container storage (e.g. /data/datasets/...)."""
+    rp = (remote_path or "").strip()
+    if not rp:
+        return False
+    if Path(rp).exists():
+        return True
+    rel = rp.lstrip("/")
+    return rel == "data" or rel.startswith("data/")
+
+
+def resolve_local_storage_path(
+    path_str: str,
+    mock_base_dir: Optional[Path] = None,
+    local_dataset: bool = False,
+) -> Path:
+    """Resolve a dataset or assignment relative/absolute path against mock or local /data storage."""
+    rel = (path_str or "").lstrip("/")
+    if mock_base_dir is not None:
+        return (mock_base_dir / rel).resolve()
+    if local_dataset:
+        if rel == "data" or rel.startswith("data/"):
+            return (Path("/") / rel).resolve()
+        return (Path("/data") / rel).resolve()
+    base = Path(os.getenv("MOCK_NAS_DIR", "/tmp/nas_annotation_mock"))
+    return (base / rel).resolve()
+
+
 _nas_conn_cache: Dict[str, Any] = {"timestamp": 0.0, "result": None}
 _nas_conn_lock = threading.Lock()
 

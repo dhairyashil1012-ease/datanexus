@@ -7,8 +7,8 @@ export function useNasStatus() {
   return useQuery({
     queryKey: nasKeys.status(),
     queryFn: getNasStatus,
-    refetchInterval: 600_000,
-    staleTime: 540_000,
+    refetchInterval: 15_000,
+    staleTime: 10_000,
     refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
   })

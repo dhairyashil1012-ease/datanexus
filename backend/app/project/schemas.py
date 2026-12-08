@@ -141,13 +141,14 @@ class ProjectAssignmentCreateRequest(BaseModel):
 class ProjectBatchCreateRequest(BaseModel):
     dataset_id: Optional[int] = None
     batch_title_prefix: str = Field("Batch", min_length=1, max_length=100)
-    images_per_batch: int = Field(50, ge=1, le=5000, description="Super Admin defined images per batch")
+    images_per_batch: int = Field(50, ge=1, le=5000, description="Individual batch size")
+    max_images: Optional[int] = Field(None, ge=1, le=50000, description="Total images to assign to this annotator")
     asset_ids: Optional[List[uuid.UUID]] = Field(None, description="Selected asset IDs. If select_all_matching is True, this can be omitted.")
     select_all_matching: bool = Field(False, description="Whether to batch all eligible assets matching project/filters")
     status_filter: Optional[str] = None
     source_type: Optional[str] = None
     search: Optional[str] = None
-    annotator_user_id: Optional[int] = Field(None, description="Optional: immediately assign created batches to this annotator, or leave unassigned")
+    annotator_user_id: Optional[int] = Field(None, description="Target annotator user ID")
 
 
 class BatchDistributionItem(BaseModel):

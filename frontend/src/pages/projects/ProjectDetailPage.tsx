@@ -9,8 +9,6 @@ import {
   HardDriveIcon,
   DatabaseIcon,
   FileTextIcon,
-  CheckIcon,
-  XIcon,
   RefreshCwIcon,
   SearchIcon,
   PlayIcon,
@@ -44,13 +42,13 @@ import {
   listProjectJobs,
   listProjectAssignments,
   listProjectReviews,
-  reviewProjectItem,
   createProjectJob,
   startProjectJob,
   pauseProjectJob,
   resumeProjectJob,
   cancelProjectJob,
   getProjectAssetEligibility,
+  getProjectAssignmentOverview,
   createDynamicProjectBatches,
   listProjectVersions,
   createProjectVersion,
@@ -63,9 +61,15 @@ import {
   ProjectAssignmentItem,
   ProjectReviewItem,
   ProjectAssetEligibilitySummary,
+  AssignmentOverviewResponse,
   DatasetVersion,
 } from '@/api/projects'
-import { listUsers, UserRecord } from '@/api/annotation'
+import {
+  listUsers,
+  approveAssignmentCompletion,
+  denyAssignmentCompletion,
+  UserRecord,
+} from '@/api/annotation'
 import {
   ProjectSourcesAdvancedSection,
   SourceAdvancedConfig,
@@ -175,11 +179,14 @@ export function ProjectDetailPage() {
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([])
   const [isAllMatchingSelected, setIsAllMatchingSelected] = useState(false)
   const [eligibilitySummary, setEligibilitySummary] = useState<ProjectAssetEligibilitySummary | null>(null)
+  const [assignmentOverview, setAssignmentOverview] = useState<AssignmentOverviewResponse | null>(null)
+  const [batchFormError, setBatchFormError] = useState<string | null>(null)
 
   // Dynamic Batch Creation Modal State
   const [showBatchModal, setShowBatchModal] = useState(false)
-  const [batchTitlePrefix, setBatchTitlePrefix] = useState('Batch')
+  const [batchTitlePrefix] = useState('Batch')
   const [imagesPerBatch, setImagesPerBatch] = useState(50)
+  const [maxImagesToBatch, setMaxImagesToBatch] = useState<number>(50)
   const [selectedUser, setSelectedUser] = useState<number | 'unassigned'>('unassigned')
   const [submittingBatches, setSubmittingBatches] = useState(false)
 
@@ -193,9 +200,6 @@ export function ProjectDetailPage() {
   const [storageDestinationMode, setStorageDestinationMode] = useState<'local' | 'nas'>('nas')
   const [selectedNasPath, setSelectedNasPath] = useState<string>('')
   const [submittingJob, setSubmittingJob] = useState(false)
-
-  // Review state
-  const [reviewingItemId, setReviewingItemId] = useState<number | null>(null)
 
   // AI Configuration State
   const [sam3Confidence, setSam3Confidence] = useState(0.5)
@@ -232,7 +236,7 @@ export function ProjectDetailPage() {
     if (!projectId) return
     setError(null)
     try {
-      const [projData, statsData, jobsData, assignmentsData, reviewsData, usersData, eligData, versData] =
+      const [projData, statsData, jobsData, assignmentsData, reviewsData, usersData, eligData, versData, overviewData] =
         await Promise.all([
           getProject(projectId),
           getProjectStatistics(projectId).catch(() => null),
@@ -246,6 +250,7 @@ export function ProjectDetailPage() {
             search: assetSearch.trim() || undefined,
           }).catch(() => null),
           listProjectVersions(projectId).catch(() => []),
+          getProjectAssignmentOverview(projectId).catch(() => null),
         ])
 
       setProject(projData)
@@ -256,6 +261,7 @@ export function ProjectDetailPage() {
       setUsers(usersData)
       setEligibilitySummary(eligData)
       setVersions(versData)
+      setAssignmentOverview(overviewData)
 
       if (projData) {
         setSettingsName(projData.name || '')
@@ -390,8 +396,10 @@ export function ProjectDetailPage() {
   const totalEligibleCount = eligibilitySummary?.eligible_assets || 0
   const selectedCount = isAllMatchingSelected ? totalEligibleCount : selectedAssetIds.length
 
+  const effectiveBatchTotal = Math.max(0, Math.min(selectedCount, maxImagesToBatch || selectedCount))
+
   const calculatedBatches = useMemo(() => {
-    const count = selectedCount
+    const count = effectiveBatchTotal
     const size = Math.max(1, imagesPerBatch)
     if (count <= 0) return []
     const numBatches = Math.ceil(count / size)
@@ -407,18 +415,35 @@ export function ProjectDetailPage() {
       remaining -= take
     }
     return list
-  }, [selectedCount, imagesPerBatch, batchTitlePrefix])
+  }, [effectiveBatchTotal, imagesPerBatch, batchTitlePrefix])
 
   // Handle Dynamic Batch Creation
   const handleCreateDynamicBatches = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!projectId) return
-    if (imagesPerBatch < 1) {
-      toast.error('Images per batch must be at least 1')
+    setBatchFormError(null)
+    if (selectedCount <= 0) {
+      setBatchFormError('No unassigned images are available in this project.')
       return
     }
-    if (selectedCount === 0) {
-      toast.error('No eligible images selected for batching')
+    if (selectedUser === 'unassigned' || !selectedUser) {
+      setBatchFormError('Please select an annotator.')
+      return
+    }
+    if (!maxImagesToBatch || maxImagesToBatch <= 0) {
+      setBatchFormError('Total number of images must be a positive number.')
+      return
+    }
+    if (maxImagesToBatch > selectedCount) {
+      setBatchFormError(`Requested total (${maxImagesToBatch}) exceeds available unassigned images (${selectedCount}).`)
+      return
+    }
+    if (!imagesPerBatch || imagesPerBatch <= 0) {
+      setBatchFormError('Batch size must be a positive number.')
+      return
+    }
+    if (imagesPerBatch > maxImagesToBatch) {
+      setBatchFormError(`Batch size (${imagesPerBatch}) cannot exceed total images to assign (${maxImagesToBatch}).`)
       return
     }
 
@@ -426,8 +451,9 @@ export function ProjectDetailPage() {
     try {
       const resp = await createDynamicProjectBatches(projectId, {
         images_per_batch: imagesPerBatch,
+        max_images: maxImagesToBatch,
         batch_title_prefix: batchTitlePrefix.trim() || 'Batch',
-        annotator_user_id: selectedUser === 'unassigned' ? null : selectedUser,
+        annotator_user_id: selectedUser,
         select_all_matching: isAllMatchingSelected,
         asset_ids: isAllMatchingSelected ? undefined : selectedAssetIds,
         status: statusFilter === 'ALL' ? undefined : statusFilter,
@@ -436,32 +462,19 @@ export function ProjectDetailPage() {
       })
 
       toast.success(
-        `Created ${resp.total_batches_created} dynamic batches containing ${resp.total_images_batched} images!`
+        `Assigned ${resp.total_images_batched} images across ${resp.total_batches_created} batch(es)!`
       )
       setShowBatchModal(false)
       setSelectedAssetIds([])
       setIsAllMatchingSelected(false)
+      setBatchFormError(null)
       loadProjectData()
-      setActiveTab('annotation_review')
     } catch (err: any) {
-      toast.error(err?.message || 'Failed to create batches')
+      const msg = err?.message || 'Failed to create batches'
+      setBatchFormError(msg)
+      toast.error(msg)
     } finally {
       setSubmittingBatches(false)
-    }
-  }
-
-  // Review Item Actions
-  const handleReviewAction = async (itemId: number, action: 'APPROVE' | 'REJECT', reason?: string) => {
-    if (!projectId) return
-    setReviewingItemId(itemId)
-    try {
-      await reviewProjectItem(projectId, itemId, { action, reason })
-      toast.success(`Annotation ${action === 'APPROVE' ? 'Approved & Certified' : 'Rejected'}`)
-      loadProjectData()
-    } catch (err: any) {
-      toast.error(err?.message || `Failed to ${action.toLowerCase()} item`)
-    } finally {
-      setReviewingItemId(null)
     }
   }
 
@@ -660,11 +673,19 @@ export function ProjectDetailPage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => setShowBatchModal(true)}
+              onClick={() => {
+                if (selectedAssetIds.length === 0 && !isAllMatchingSelected) {
+                  setIsAllMatchingSelected(true)
+                  setMaxImagesToBatch(Math.min(imagesPerBatch, totalEligibleCount))
+                } else {
+                  setMaxImagesToBatch(selectedCount)
+                }
+                setShowBatchModal(true)
+              }}
               disabled={totalEligibleCount === 0}
               className="gap-1.5 text-xs"
             >
-              <PlusIcon className="size-3.5" /> Batch for Annotation ({totalEligibleCount})
+              <PlusIcon className="size-3.5" /> Assign Batch ({totalEligibleCount})
             </Button>
             <Button
               size="sm"
@@ -751,6 +772,92 @@ export function ProjectDetailPage() {
                 </div>
               </Card>
             </div>
+
+            {/* Project & Annotator Image Distribution */}
+            {assignmentOverview && assignmentOverview.projects.length > 0 && (
+              <Card className="p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-semibold text-sm text-foreground">Image Distribution & Annotator Progress</h3>
+                    <p className="text-xs text-muted-foreground">
+                      Exclusive per-image allocation across annotators and batches.
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (selectedAssetIds.length === 0 && !isAllMatchingSelected) {
+                        setIsAllMatchingSelected(true)
+                        setMaxImagesToBatch(Math.min(imagesPerBatch, totalEligibleCount))
+                      } else {
+                        setMaxImagesToBatch(selectedCount)
+                      }
+                      setBatchFormError(null)
+                      setShowBatchModal(true)
+                    }}
+                    disabled={totalEligibleCount === 0}
+                    className="gap-1.5 text-xs"
+                  >
+                    <PlusIcon className="size-3.5" /> Assign Batch ({totalEligibleCount} available)
+                  </Button>
+                </div>
+
+                {(() => {
+                  const p = assignmentOverview.projects[0]
+                  return (
+                    <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2 text-center text-xs">
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Total</div><div className="font-bold">{p.total_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Assigned</div><div className="font-bold">{p.assigned_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Unassigned</div><div className="font-bold text-primary-text">{p.unassigned_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Annotators</div><div className="font-bold">{p.annotators_count}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Batches</div><div className="font-bold">{p.batches_count}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Completed</div><div className="font-bold">{p.completed_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Awaiting Review</div><div className="font-bold text-amber-600">{p.pending_review_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Accepted</div><div className="font-bold text-emerald-600">{p.accepted_images}</div></div>
+                      <div className="rounded border p-2"><div className="text-[10px] text-muted-foreground">Rejected</div><div className="font-bold text-destructive">{p.rejected_images}</div></div>
+                    </div>
+                  )
+                })()}
+
+                {assignmentOverview.annotators.length > 0 && (
+                  <div className="overflow-x-auto border rounded-md">
+                    <table className="w-full text-xs">
+                      <thead className="bg-muted/50 text-muted-foreground">
+                        <tr>
+                          <th className="p-2 text-left">Annotator</th>
+                          <th className="p-2 text-right">Assigned</th>
+                          <th className="p-2 text-right">Batches</th>
+                          <th className="p-2 text-left">Batch Counts</th>
+                          <th className="p-2 text-right">Completed</th>
+                          <th className="p-2 text-right">Awaiting Review</th>
+                          <th className="p-2 text-right">Accepted</th>
+                          <th className="p-2 text-right">Rejected</th>
+                          <th className="p-2 text-right">Remaining</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {assignmentOverview.annotators.map((ann) => (
+                          <tr key={ann.annotator_id} className="border-t">
+                            <td className="p-2 font-medium">{ann.annotator_username}</td>
+                            <td className="p-2 text-right font-mono">{ann.total_assigned}</td>
+                            <td className="p-2 text-right font-mono">{ann.batches_count}</td>
+                            <td className="p-2 font-mono text-[11px] text-muted-foreground">
+                              {ann.batches.map((b) => `#${b.assignment_id}:${b.image_count}`).join(', ')}
+                            </td>
+                            <td className="p-2 text-right font-mono">{ann.completed}</td>
+                            <td className="p-2 text-right font-mono text-amber-600">{ann.pending_review}</td>
+                            <td className="p-2 text-right font-mono text-emerald-600">{ann.accepted}</td>
+                            <td className="p-2 text-right font-mono text-destructive">{ann.rejected}</td>
+                            <td className="p-2 text-right font-mono">{ann.remaining_work}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </Card>
+            )}
 
             {/* Task-Based Output Contract Card */}
             <Card className="p-5 border-line-primary bg-primary-lightest/40 space-y-3">
@@ -1108,62 +1215,197 @@ export function ProjectDetailPage() {
           <TabsContent value="annotation_review" className="space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-semibold">Annotation Review & Verification Queue</h3>
+                <h3 className="text-sm font-semibold">Assignments & Batch Review</h3>
                 <p className="text-xs text-muted-foreground">
-                  Verify auto-annotated instances, certify quality, or dispatch dynamic batches to annotators.
+                  Track annotator batches, completion progress, and review submitted batches.
                 </p>
               </div>
-              <Button size="sm" onClick={() => setShowBatchModal(true)} className="gap-1.5 text-xs">
-                <PlusIcon className="size-3.5" /> Create Dynamic Batches ({totalEligibleCount})
+              <Button
+                size="sm"
+                onClick={() => {
+                  if (selectedAssetIds.length === 0 && !isAllMatchingSelected) {
+                    setIsAllMatchingSelected(true)
+                    setMaxImagesToBatch(Math.min(imagesPerBatch, totalEligibleCount))
+                  } else {
+                    setMaxImagesToBatch(selectedCount)
+                  }
+                  setBatchFormError(null)
+                  setShowBatchModal(true)
+                }}
+                disabled={totalEligibleCount === 0}
+                className="gap-1.5 text-xs"
+              >
+                <PlusIcon className="size-3.5" /> Assign Batch ({totalEligibleCount})
               </Button>
             </div>
 
-            {/* Review Items Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
-              {reviews.length === 0 ? (
-                <div className="col-span-4 p-8 text-center border rounded-lg text-xs text-muted-foreground">
-                  No pending annotation items in the verification queue.
+            {(() => {
+              const ovProj = assignmentOverview?.projects?.[0]
+              const totalImgs = ovProj?.total_images ?? (stats?.total_curated || totalEligibleCount)
+              const availImgs = ovProj?.unassigned_images ?? totalEligibleCount
+              const assignedImgs = ovProj?.assigned_images ?? assignments.reduce((acc, a) => acc + (a.status !== 'CANCELLED' ? a.allocated_count : 0), 0)
+              const completedImgs = ovProj?.completed_images ?? assignments.reduce((acc, a) => acc + a.completed_count, 0)
+              const compPct = totalImgs > 0 ? Math.min(100, Math.round((completedImgs / totalImgs) * 100)) : 0
+              return (
+                <Card className="p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+                    <div>
+                      <span className="text-muted-foreground">Total Images:</span>{' '}
+                      <span className="font-bold text-foreground">{totalImgs}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Available:</span>{' '}
+                      <span className="font-bold text-primary-text">{availImgs}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Assigned:</span>{' '}
+                      <span className="font-bold text-amber-600">{assignedImgs}</span>
+                    </div>
+                    <div>
+                      <span className="text-muted-foreground">Completed:</span>{' '}
+                      <span className="font-bold text-emerald-600">{completedImgs}</span>
+                    </div>
+                    <div className="flex items-center gap-2 min-w-[200px]">
+                      <span className="text-muted-foreground">Completion</span>
+                      <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full bg-primary transition-all"
+                          style={{ width: `${compPct}%` }}
+                        />
+                      </div>
+                      <span className="font-mono font-semibold">{compPct}%</span>
+                    </div>
+                  </div>
+                </Card>
+              )
+            })()}
+
+            <Card className="overflow-hidden">
+              <div className="px-4 py-3 border-b bg-muted/20 flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-foreground">
+                  Assignments in this Project ({assignments.length})
+                </h4>
+              </div>
+              {assignments.length === 0 ? (
+                <div className="p-8 text-center text-xs text-muted-foreground">
+                  No batches assigned yet. Click <strong>Assign Batch</strong> to allocate images to annotators.
                 </div>
               ) : (
-                reviews.slice(0, 12).map((item) => (
-                  <Card key={item.id} className="overflow-hidden p-3 space-y-2">
-                    <div className="relative aspect-video rounded-md bg-muted overflow-hidden">
-                      <img
-                        src={`${item.image_url}${item.image_url.includes('?') ? '&' : '?'}token=${token}`}
-                        alt="Annotation item"
-                        className="w-full h-full object-cover"
-                      />
-                      <Badge className="absolute top-1.5 left-1.5 text-[10px] bg-bg-invert text-txt-on-invert">
-                        {item.item_state}
-                      </Badge>
-                    </div>
-                    <div className="text-xs space-y-1">
-                      <p className="font-mono text-[11px] text-muted-foreground truncate">{item.file_path}</p>
-                      <div className="flex items-center gap-1.5 pt-1">
-                        <Button
-                          size="sm"
-                          variant="default"
-                          className="flex-1 h-7 text-xs bg-green hover:bg-green-dark text-txt-button-invert"
-                          onClick={() => handleReviewAction(item.id, 'APPROVE')}
-                          disabled={reviewingItemId === item.id}
-                        >
-                          <CheckIcon className="size-3 mr-1" /> Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          className="flex-1 h-7 text-xs"
-                          onClick={() => handleReviewAction(item.id, 'REJECT')}
-                          disabled={reviewingItemId === item.id}
-                        >
-                          <XIcon className="size-3 mr-1" /> Reject
-                        </Button>
-                      </div>
-                    </div>
-                  </Card>
-                ))
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-muted/40 text-muted-foreground border-b">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left font-medium">ID</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Directory Scope</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Annotator</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Allocated Images</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Progress</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Status</th>
+                        <th className="px-4 py-2.5 text-left font-medium">Created</th>
+                        <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {assignments.map((a) => {
+                        const pct =
+                          a.allocated_count > 0
+                            ? Math.min(100, Math.round((a.completed_count / a.allocated_count) * 100))
+                            : 0
+                        const isSubmitted = ['SUBMITTED_FOR_REVIEW', 'COMPLETION_REQUESTED'].includes(a.status)
+                        return (
+                          <tr key={a.id} className="border-b last:border-0 hover:bg-muted/20">
+                            <td className="px-4 py-2.5 font-mono text-muted-foreground">#{a.id}</td>
+                            <td className="px-4 py-2.5 font-mono text-muted-foreground">/ (RECURSIVE)</td>
+                            <td className="px-4 py-2.5 font-medium">{a.annotator_username || `User #${a.annotator_id}`}</td>
+                            <td className="px-4 py-2.5">{a.allocated_count} images</td>
+                            <td className="px-4 py-2.5 min-w-[160px]">
+                              <div className="flex items-center justify-between text-[11px] mb-1">
+                                <span className="font-mono">
+                                  {a.completed_count} / {a.allocated_count}
+                                </span>
+                                <span className="font-mono font-semibold">{pct}%</span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                                <div
+                                  className={`h-full transition-all ${
+                                    pct === 100 ? 'bg-emerald-500' : 'bg-primary'
+                                  }`}
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <Badge
+                                variant={
+                                  a.status === 'COMPLETED'
+                                    ? 'default'
+                                    : isSubmitted
+                                    ? 'secondary'
+                                    : 'outline'
+                                }
+                                className="text-[10px]"
+                              >
+                                {a.status}
+                              </Badge>
+                            </td>
+                            <td className="px-4 py-2.5 text-muted-foreground font-mono text-[11px]">
+                              {new Date(a.created_at).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                              {isSubmitted && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs text-emerald-600 border-emerald-500/40"
+                                    onClick={async () => {
+                                      try {
+                                        await approveAssignmentCompletion(a.id)
+                                        toast.success(`Batch #${a.id} approved!`)
+                                        loadProjectData()
+                                      } catch (err: any) {
+                                        toast.error(err?.message || 'Failed to approve batch')
+                                      }
+                                    }}
+                                  >
+                                    Approve
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 px-2 text-xs text-destructive"
+                                    onClick={async () => {
+                                      const reason = prompt('Enter mandatory rejection reason & instructions:')
+                                      if (reason === null) return
+                                      if (!reason.trim()) {
+                                        toast.error('Rejection comment is mandatory')
+                                        return
+                                      }
+                                      try {
+                                        await denyAssignmentCompletion(a.id, reason.trim())
+                                        toast.success(`Batch #${a.id} returned to annotator for rework`)
+                                        loadProjectData()
+                                      } catch (err: any) {
+                                        toast.error(err?.message || 'Failed to reject batch')
+                                      }
+                                    }}
+                                  >
+                                    Reject
+                                  </Button>
+                                </>
+                              )}
+                              <Button asChild size="sm" variant="outline" className="h-7 px-2.5 text-xs">
+                                <Link to={`/annotation/assignments/${a.id}`}>View</Link>
+                              </Button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               )}
-            </div>
+            </Card>
           </TabsContent>
 
           {/* TAB 6: DATASET ASSETS */}
@@ -1708,63 +1950,89 @@ export function ProjectDetailPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Dynamic Batch Creation Modal */}
+      {/* Assign Batch Modal */}
       <Dialog open={showBatchModal} onOpenChange={setShowBatchModal}>
         <DialogContent className="max-w-lg">
           <DialogHeader>
-            <DialogTitle className="text-base font-semibold">Create Dynamic Batches</DialogTitle>
+            <DialogTitle className="text-base font-semibold">Assign Batch</DialogTitle>
             <DialogDescription className="text-xs">
-              Distribute {selectedCount} curated images into atomic batches for desktop workstation annotators.
+              Available unassigned images in this project: <strong className="text-foreground">{selectedCount}</strong>
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleCreateDynamicBatches} className="space-y-3 pt-2 text-xs">
+            {batchFormError && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 p-2.5 text-xs text-destructive">
+                {batchFormError}
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label className="text-xs">Batch Prefix</Label>
+                <Label className="text-xs">Total Number of Images</Label>
                 <Input
-                  value={batchTitlePrefix}
-                  onChange={(e) => setBatchTitlePrefix(e.target.value)}
-                  className="h-8 text-xs"
+                  type="number"
+                  min={1}
+                  max={Math.max(1, selectedCount)}
+                  value={maxImagesToBatch}
+                  onChange={(e) => {
+                    setBatchFormError(null)
+                    setMaxImagesToBatch(parseInt(e.target.value, 10) || 0)
+                  }}
+                  className="h-8 text-xs font-mono font-bold"
                 />
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">Images Per Batch</Label>
+                <Label className="text-xs">Batch Size (Images Per Batch)</Label>
                 <Input
-                  type="text"
-                  inputMode="numeric"
+                  type="number"
+                  min={1}
+                  max={Math.max(1, maxImagesToBatch || selectedCount)}
                   value={imagesPerBatch}
-                  onChange={(e) => setImagesPerBatch(parseInt(e.target.value, 10) || 1)}
+                  onChange={(e) => {
+                    setBatchFormError(null)
+                    setImagesPerBatch(parseInt(e.target.value, 10) || 0)
+                  }}
                   className="h-8 text-xs font-mono font-bold"
                 />
               </div>
             </div>
 
             <div className="space-y-1">
-              <Label className="text-xs">Assign Workstation Annotator (Optional)</Label>
+              <Label className="text-xs">Select Annotator</Label>
               <Select
-                value={String(selectedUser)}
-                onValueChange={(val) =>
-                  setSelectedUser(val === 'unassigned' ? 'unassigned' : parseInt(val, 10))
-                }
+                value={selectedUser === 'unassigned' ? '' : String(selectedUser)}
+                onValueChange={(val) => {
+                  setBatchFormError(null)
+                  setSelectedUser(val ? parseInt(val, 10) : 'unassigned')
+                }}
               >
                 <SelectTrigger className="h-8 text-xs">
-                  <SelectValue placeholder="Leave Unassigned" />
+                  <SelectValue placeholder="-- Select an Annotator --" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="unassigned">-- Unassigned (Annotators Claim on Desktop App) --</SelectItem>
-                  {users.map((u) => (
-                    <SelectItem key={u.id} value={String(u.id)}>
-                      {u.username} ({u.role})
-                    </SelectItem>
-                  ))}
+                  {users
+                    .filter((u) => u.is_active && u.role === 'ANNOTATOR')
+                    .map((u) => (
+                      <SelectItem key={u.id} value={String(u.id)}>
+                        {u.username} ({u.role})
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </div>
 
-            <div className="p-2.5 rounded-md border bg-muted/30 text-[11px]">
-              Will generate <span className="font-bold text-foreground">{calculatedBatches.length} batches</span> of up to{' '}
-              <span className="font-bold text-foreground">{imagesPerBatch} images</span> each.
+            <div className="p-2.5 rounded-md border bg-muted/30 text-[11px] space-y-1">
+              <div>
+                Will create <span className="font-bold text-foreground">{calculatedBatches.length} batch(es)</span> for{' '}
+                <span className="font-bold text-foreground">{effectiveBatchTotal}</span> of{' '}
+                <span className="font-bold text-foreground">{selectedCount}</span> available images.
+              </div>
+              {calculatedBatches.length > 0 && (
+                <div className="text-muted-foreground font-mono">
+                  Batches: {calculatedBatches.map((b) => `${b.count}`).join(', ')}
+                </div>
+              )}
             </div>
 
             <DialogFooter className="pt-2">
@@ -1772,7 +2040,7 @@ export function ProjectDetailPage() {
                 Cancel
               </Button>
               <Button type="submit" size="sm" disabled={submittingBatches || selectedCount === 0}>
-                {submittingBatches ? 'Creating Batches...' : 'Generate & Dispatch Batches'}
+                {submittingBatches ? 'Assigning Batches...' : 'Assign Batch'}
               </Button>
             </DialogFooter>
           </form>

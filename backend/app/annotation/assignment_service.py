@@ -303,7 +303,9 @@ def restore_assignment_workspace(db: Session, assignment: Assignment) -> bool:
 
     import os
     import shutil
-    is_real_rclone = dataset.remote_name and os.path.exists(config_path) and os.path.getsize(config_path) > 0
+    from app.annotation.nas_service import is_local_dataset_path, resolve_local_storage_path
+    local_dataset = is_local_dataset_path(dataset.remote_path)
+    is_real_rclone = (not local_dataset) and bool(dataset.remote_name and os.path.exists(config_path) and os.path.getsize(config_path) > 0)
 
     # Check if files in this assignment originally had an 'images/' prefix in normalized_path
     sample_file = (
@@ -414,25 +416,27 @@ def restore_assignment_workspace(db: Session, assignment: Assignment) -> bool:
             pass
 
     else:
-        # Mock mode (/tmp/nas_annotation_mock)
+        # Local (/data/...) or Mock (/tmp/nas_annotation_mock) mode
         try:
-            mock_base = Path(os.getenv("MOCK_NAS_DIR", "/tmp/nas_annotation_mock"))
-            ws_images = mock_base / assignment.workspace_path / "images"
-            dest_root = mock_base / target_rel_path
+            ws_root = resolve_local_storage_path(assignment.workspace_path, local_dataset=local_dataset)
+            ws_images = ws_root / "images"
+            dest_root = resolve_local_storage_path(target_rel_path, local_dataset=local_dataset)
             if ws_images.exists():
                 for f in ws_images.rglob("*"):
                     if f.is_file():
                         rel = f.relative_to(ws_images)
+                        if has_images_prefix and len(rel.parts) > 1 and rel.parts[0] == "images":
+                            rel = Path(*rel.parts[1:])
                         target = dest_root / rel
                         target.parent.mkdir(parents=True, exist_ok=True)
                         shutil.move(str(f), str(target))
-            shutil.rmtree(mock_base / assignment.workspace_path, ignore_errors=True)
+            shutil.rmtree(ws_root, ignore_errors=True)
             # Remove empty annotator parent directory if no other assignments remain
-            annotator_parent_dir = (mock_base / assignment.workspace_path).parent
+            annotator_parent_dir = ws_root.parent
             if annotator_parent_dir.exists() and not any(annotator_parent_dir.iterdir()):
                 annotator_parent_dir.rmdir()
         except Exception as e:
-            logger.warning(f"Mock mode workspace restore note: {e}")
+            logger.warning(f"Local/mock mode workspace restore note: {e}")
 
     # 4. Clean up any local server cache.
     try:
@@ -485,17 +489,18 @@ def consolidate_dataset_completed_assignments(db: Session, dataset_id: int) -> d
 
     # Clean up empty parent directories on storage
     clean_remote_path = dataset.remote_path.strip("/")
-    rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
-    config_path = str(rclone_cfg)
-    try:
-        from app.annotation.nas_service import resolve_rclone_config_path
-        config_path = resolve_rclone_config_path()
-        subprocess.run([
-            settings.RCLONE_BIN, "rmdirs", f"{dataset.remote_name}:{clean_remote_path}",
-            "--leave-root", "--config", config_path, "--timeout", "30s"
-        ], capture_output=True, timeout=45)
-    except Exception:
-        pass
+    from app.annotation.nas_service import is_local_dataset_path, resolve_rclone_config_path
+    if not is_local_dataset_path(dataset.remote_path):
+        rclone_cfg = Path(settings.RCLONE_CONFIG_PATH)
+        config_path = str(rclone_cfg)
+        try:
+            config_path = resolve_rclone_config_path()
+            subprocess.run([
+                settings.RCLONE_BIN, "rmdirs", f"{dataset.remote_name}:{clean_remote_path}",
+                "--leave-root", "--config", config_path, "--timeout", "30s"
+            ], capture_output=True, timeout=45)
+        except Exception:
+            pass
 
     db.commit()
     return {"consolidated": consolidated_count, "dataset_id": dataset_id, "status": "success"}
@@ -535,7 +540,11 @@ def restore_and_cleanup_dataset(db: Session, dataset_id: int):
         logger.warning(f"Error querying assignments for dataset {dataset_id}: {e}")
 
     # General sweep: check if any stranded assignment subdirectories exist on NAS under this dataset path
-    is_real_rclone = dataset.remote_name and os.path.exists(config_path) and os.path.getsize(config_path) > 0
+    from app.annotation.nas_service import is_local_dataset_path
+    is_real_rclone = (
+        not is_local_dataset_path(dataset.remote_path)
+        and bool(dataset.remote_name and os.path.exists(config_path) and os.path.getsize(config_path) > 0)
+    )
     if is_real_rclone:
         try:
             list_cmd = [

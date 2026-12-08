@@ -870,6 +870,15 @@ def consolidate_job_dataset_on_nas(self_or_job_id, job_id: str | None = None) ->
             consolidation_lock.release()
         except Exception:
             pass
+
+
+@celery_app.task(name="app.tasks.nas_tasks.monitor_nas_health", ignore_result=True)
+def monitor_nas_health() -> None:
+    """Periodic Celery Beat task that probes NAS health under a Redis distributed lock."""
+    from app.core.services.nas_health_service import run_health_probe
+
+    with session_scope() as db:
+        run_health_probe(db)
         if task_self and hasattr(task_self, "retry"):
             retries = getattr(getattr(task_self, "request", None), "retries", 0)
             if retries < 30:
@@ -885,6 +894,15 @@ def consolidate_job_dataset_on_nas(self_or_job_id, job_id: str | None = None) ->
             consolidation_lock.release()
         except Exception:
             pass
+
+
+@celery_app.task(name="app.tasks.nas_tasks.monitor_nas_health", ignore_result=True)
+def monitor_nas_health() -> None:
+    """Periodic Celery Beat task that probes NAS health under a Redis distributed lock."""
+    from app.core.services.nas_health_service import run_health_probe
+
+    with session_scope() as db:
+        run_health_probe(db)
         if task_self and hasattr(task_self, "retry"):
             retries = getattr(getattr(task_self, "request", None), "retries", 0)
             if retries < 30:
@@ -1291,3 +1309,12 @@ def consolidate_job_dataset_on_nas(self_or_job_id, job_id: str | None = None) ->
             consolidation_lock.release()
         except Exception:
             pass
+
+
+@celery_app.task(name="app.tasks.nas_tasks.monitor_nas_health", ignore_result=True)
+def monitor_nas_health() -> None:
+    """Periodic Celery Beat task that probes NAS health under a Redis distributed lock."""
+    from app.core.services.nas_health_service import run_health_probe
+
+    with session_scope() as db:
+        run_health_probe(db)
