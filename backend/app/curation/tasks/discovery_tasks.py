@@ -1482,7 +1482,13 @@ def discover_nas_share(self, job_id: str, job_source_task_id: str):
             return
 
         nas_config = job.config.get("nas_share", {})
-        connector = NasShareConnector(params, min_resolution=tuple(job.config.get("min_resolution", (64, 64))))
+        connector = NasShareConnector(
+            params,
+            min_resolution=tuple(job.config.get("min_resolution", (64, 64))),
+            source_folder=nas_config.get("source_folder"),
+            video_fps=float(nas_config.get("video_fps", 1.0) or 1.0),
+            max_frames_per_video=int(nas_config.get("max_frames_per_video", 120) or 120),
+        )
         with heartbeat_during(task_uuid):
             page = connector.discover(
                 job.query,
@@ -1525,22 +1531,35 @@ def discover_nas_share(self, job_id: str, job_source_task_id: str):
         existing_pending = (task.checkpoint or {}).get("_pending_items", {})
         pending = dict(existing_pending)
         new_images = 0
+        new_item_dicts = []
         for item in item_dicts:
             shard_id = hashlib.md5(str(item["external_ref"]["paths"]).encode()).hexdigest()[:12]
             if shard_id not in pending:
                 pending[shard_id] = item
                 new_images += len(item["external_ref"]["paths"])
+                new_item_dicts.append(item)
 
         if new_images > 0:
             task_repo.increment_counts(task_uuid, discovered=new_images)
         elif not existing_pending and total_images > 0:
             task_repo.increment_counts(task_uuid, discovered=total_images)
 
-        task_repo.heartbeat(task_uuid, checkpoint={**(task.checkpoint or {}), "_pending_items": pending})
+        disc_exhausted = bool(getattr(page, "exhausted", False)) or (page.next_cursor is None)
+        task_repo.heartbeat(
+            task_uuid,
+            checkpoint={**(task.checkpoint or {}), "_pending_items": pending, "discovery_exhausted": disc_exhausted},
+        )
+        if not new_item_dicts:
+            task_repo.set_status(task_uuid, JobSourceTaskStatus.COMPLETED)
+            db.commit()
+            check_and_advance_job(job_id)
+            unbind_context()
+            return
+
         task_repo.set_status(task_uuid, JobSourceTaskStatus.DOWNLOADING)
         db.commit()
 
-    initial_batch = item_dicts[:25]
+    initial_batch = new_item_dicts[:25]
     download_group = [download_nas_share_shard.s(job_id, job_source_task_id, item) for item in initial_batch]
     chord(download_group)(on_source_finished.s(job_id, job_source_task_id))
     unbind_context()

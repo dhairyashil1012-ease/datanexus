@@ -1563,7 +1563,11 @@ class ProjectService:
             if status_filter:
                 stmt = stmt.where(AssignmentItem.item_state == status_filter)
             else:
-                stmt = stmt.where(AssignmentItem.item_state.in_(("SUBMITTED", "COMPLETED", "REJECTED", "IN_PROGRESS")))
+                stmt = stmt.where(
+                    AssignmentItem.item_state.in_(
+                        ("SUBMITTED", "UPLOAD_PENDING", "BACKGROUND_DECLARED", "VERIFIED_COMPLETE", "COMPLETED", "REJECTED", "DUMPED", "IN_PROGRESS")
+                    )
+                )
 
             rows = db.execute(stmt.order_by(desc(AssignmentItem.updated_at)).limit(100)).all()
 
@@ -1599,39 +1603,6 @@ class ProjectService:
                         updated_at=item.updated_at,
                     )
                 )
-
-        # Also query AI automated annotation reviews from AnnotationReview
-        from app.project.models import AnnotationReview
-        ai_stmt = (
-            select(AnnotationReview, Asset)
-            .join(Asset, Asset.id == AnnotationReview.asset_id)
-            .where(AnnotationReview.project_id == project_id)
-        )
-        if status_filter:
-            ai_stmt = ai_stmt.where(AnnotationReview.review_status == status_filter.upper())
-        
-        ai_rows = db.execute(ai_stmt.order_by(desc(AnnotationReview.created_at)).limit(100)).all()
-        for rev, asset in ai_rows:
-            import json
-            raw_str = json.dumps(rev.annotation_data) if isinstance(rev.annotation_data, dict) else str(rev.annotation_data or "")
-            reviews.append(
-                ProjectReviewItemSummary(
-                    id=abs(hash(str(rev.id))) % 2147483647,
-                    assignment_id=0,
-                    file_id=0,
-                    ordinal=1,
-                    file_path=f"images/{asset.id}.jpg",
-                    image_url=f"/api/v1/curation/assets/{asset.id}/thumbnail",
-                    item_state=rev.review_status,
-                    annotator_id=0,
-                    annotator_username=f"SAM 3 ({rev.task_type})",
-                    submission_id=None,
-                    raw_content=raw_str,
-                    validation_state="VALID",
-                    created_at=rev.created_at,
-                    updated_at=rev.updated_at,
-                )
-            )
 
         return reviews
 

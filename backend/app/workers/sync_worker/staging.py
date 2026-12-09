@@ -97,15 +97,30 @@ def prepare_assignment_workspace(
             dst_file = images_dir / actual_rel_path
             dst_file.parent.mkdir(parents=True, exist_ok=True)
 
+            if not src_file.exists() and not dst_file.exists():
+                _fetch_missing_from_curation_nas(db, dataset, file_record, src_file)
+
+            src_json = src_file.with_suffix(".json")
+            if not src_json.exists():
+                alt_ann = src_file.parent.parent / "annotations" / f"{src_file.stem}.json"
+                ds_ann = dataset_source_root / "annotations" / f"{src_file.stem}.json"
+                if alt_ann.is_file():
+                    shutil.copy2(str(alt_ann), str(src_json))
+                elif ds_ann.is_file():
+                    shutil.copy2(str(ds_ann), str(src_json))
+                else:
+                    _fetch_missing_from_curation_nas(db, dataset, file_record, src_file, json_only=True)
+
             if src_file.exists():
                 shutil.copy2(str(src_file), str(dst_file))
                 actual_size = dst_file.stat().st_size
                 # Also copy JSON sidecar if it exists
-                src_json = src_file.with_suffix(".json")
                 if src_json.exists():
                     shutil.copy2(str(src_json), str(dst_file.with_suffix(".json")))
             elif dst_file.exists():
                 actual_size = dst_file.stat().st_size
+                if src_json.exists() and not dst_file.with_suffix(".json").exists():
+                    shutil.copy2(str(src_json), str(dst_file.with_suffix(".json")))
             else:
                 raise FileNotFoundError(f"Source file does not exist on storage: {src_file}")
 
@@ -326,6 +341,71 @@ def prepare_assignment_workspace(
 
         finally:
             Path(list_file_path).unlink(missing_ok=True)
+
+
+def _fetch_missing_from_curation_nas(
+    db: Session,
+    dataset: Dataset,
+    file_record: DatasetFile,
+    dest_path: Path,
+    json_only: bool = False,
+) -> bool:
+    """If a local dataset file was already offloaded to NAS, fetch image and JSON annotation from curation.assets."""
+    import uuid as _uuid
+    from sqlalchemy import text
+    from app.curation.connectors.nas.base import open_client
+    from app.curation.services.nas_config_service import NasConfigService
+
+    stem = Path(file_record.basename or file_record.normalized_path).stem
+    try:
+        _uuid.UUID(stem)
+    except ValueError:
+        return False
+
+    row = db.execute(
+        text("SELECT nas_path, annotation_nas_path FROM curation.assets WHERE id = :aid LIMIT 1"),
+        {"aid": stem},
+    ).first()
+    if not row:
+        return False
+    nas_path, ann_nas_path = row[0], row[1]
+
+    rel_img = nas_path[len("nas://"):].lstrip("/") if nas_path and str(nas_path).startswith("nas://") else None
+    rel_ann = (
+        ann_nas_path[len("nas://"):].lstrip("/")
+        if ann_nas_path and str(ann_nas_path).startswith("nas://") and str(ann_nas_path).lower().endswith(".json")
+        else None
+    )
+    if not rel_ann and rel_img:
+        img_p = Path(rel_img)
+        if img_p.parent.name == "images":
+            rel_ann = str(img_p.parent.parent / "annotations" / f"{stem}.json")
+
+    if json_only and not rel_ann:
+        return False
+    if not json_only and not rel_img:
+        return False
+
+    cfg = NasConfigService(db).get()
+    if cfg is None:
+        return False
+    params = NasConfigService(db).params_for(cfg)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_json = dest_path.with_suffix(".json")
+    try:
+        with open_client(params) as client:
+            if not json_only and rel_img and not dest_path.is_file():
+                client.download(rel_img, dest_path)
+            if rel_ann and not dest_json.is_file():
+                try:
+                    if client.exists(rel_ann):
+                        client.download(rel_ann, dest_json)
+                except Exception as ann_exc:
+                    logger.warning(f"Failed fetching annotation {rel_ann} from curation NAS: {ann_exc}")
+        return dest_json.is_file() if json_only else dest_path.is_file()
+    except Exception as exc:
+        logger.warning(f"Failed fetching {rel_img or rel_ann} from curation NAS: {exc}")
+        return False
 
 
 def _write_assignment_cache_manifest(cache_root: Path, manifest_data: Dict) -> None:

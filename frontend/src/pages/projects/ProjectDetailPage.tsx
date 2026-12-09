@@ -199,7 +199,32 @@ export function ProjectDetailPage() {
   const [jobTarget, setJobTarget] = useState<string>('')
   const [storageDestinationMode, setStorageDestinationMode] = useState<'local' | 'nas'>('nas')
   const [selectedNasPath, setSelectedNasPath] = useState<string>('')
+  const [nasSourceFolder, setNasSourceFolder] = useState<string>('')
+  const [nasVideoFps, setNasVideoFps] = useState<string>('1')
+  const [nasMaxFramesPerVideo, setNasMaxFramesPerVideo] = useState<string>('120')
+  const [nasAdaptiveEnabled, setNasAdaptiveEnabled] = useState<boolean>(false)
+  const [nasCompareSize, setNasCompareSize] = useState<string>('160x90')
+  const [nasPixelThreshold, setNasPixelThreshold] = useState<string>('20')
+  const [nasSceneThreshold, setNasSceneThreshold] = useState<string>('0.015')
+  const [nasMaxIntervalSec, setNasMaxIntervalSec] = useState<string>('')
+  const [nasBrowserPath, setNasBrowserPath] = useState<string>('')
+  const [nasBrowserFolders, setNasBrowserFolders] = useState<string[]>([])
+  const [nasBrowserLoading, setNasBrowserLoading] = useState(false)
   const [submittingJob, setSubmittingJob] = useState(false)
+
+  const loadNasSourceFolders = async (path: string) => {
+    setNasBrowserLoading(true)
+    try {
+      const { listNasFolders } = await import('@/api/nas')
+      const res = await listNasFolders(path)
+      setNasBrowserPath(res.current_path || path)
+      setNasBrowserFolders(res.folders || [])
+    } catch {
+      toast.error('Failed to browse NAS directories')
+    } finally {
+      setNasBrowserLoading(false)
+    }
+  }
 
   // AI Configuration State
   const [sam3Confidence, setSam3Confidence] = useState(0.5)
@@ -348,6 +373,23 @@ export function ProjectDetailPage() {
         nas_path: storageDestinationMode === 'nas' ? selectedNasPath || project?.nas_path : undefined,
         ai_config: baseAiConfig ?? project?.ai_config,
         ...(jobAdvancedConfig || {}),
+        ...(!useAutoSources && jobSources.includes('nas_share') && nasSourceFolder
+          ? {
+              nas_share: {
+                source_folder: nasSourceFolder,
+                video_fps: Math.max(0.05, parseFloat(nasVideoFps) || 1),
+                max_frames_per_video: Math.max(1, parseInt(nasMaxFramesPerVideo, 10) || 120),
+                adaptive_selection: nasAdaptiveEnabled,
+                compare_size: nasCompareSize.trim() || '160x90',
+                pixel_diff_threshold: Math.max(1, Math.min(255, parseInt(nasPixelThreshold, 10) || 20)),
+                scene_change_threshold: Math.max(0, Math.min(1, parseFloat(nasSceneThreshold) || 0.015)),
+                max_interval_s:
+                  nasMaxIntervalSec.trim() !== '' && parseFloat(nasMaxIntervalSec) > 0
+                    ? parseFloat(nasMaxIntervalSec)
+                    : null,
+              },
+            }
+          : {}),
       }
       if (advRel !== undefined && advRel !== null && !Number.isNaN(Number(advRel))) {
         const normRel = Number(advRel) > 1 && Number(advRel) <= 100 ? Number(advRel) / 100 : Number(advRel)
@@ -939,15 +981,34 @@ export function ProjectDetailPage() {
           {/* TAB 2: DATA SOURCES */}
           <TabsContent value="sources" className="space-y-4">
             <Card className="p-5 space-y-3 border-line-primary bg-primary-lightest/40">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <SparklesIcon className="size-4 text-primary-text" />
                   <h3 className="font-semibold text-sm">Automated Data Sourcing Pipeline</h3>
                 </div>
-                <Badge className="bg-primary-lightest text-primary-text border-line-primary">Active Mode: AUTO</Badge>
+                <div className="flex items-center gap-2">
+                  {!useAutoSources && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        setUseAutoSources(true)
+                        setJobSources([])
+                      }}
+                    >
+                      Switch to Auto Mode
+                    </Button>
+                  )}
+                  <Badge className="bg-primary-lightest text-primary-text border-line-primary">
+                    {useAutoSources ? 'Active Mode: AUTO' : `Active Mode: ${jobSources.join(', ').toUpperCase()}`}
+                  </Badge>
+                </div>
               </div>
               <p className="text-xs text-muted-foreground">
-                In Auto mode, collection runs automatically discover, verify relevance, deduplicate, and balance data extraction across public benchmarks, ML platforms, and web sources.
+                {useAutoSources
+                  ? 'In Auto mode, collection runs automatically discover, verify relevance, deduplicate, and balance data extraction across public benchmarks, ML platforms, and web sources. Click NAS Network Share below to ingest existing images or videos from a specific NAS folder.'
+                  : `Manual source mode active (${jobSources.join(', ')}). Public/web auto-selection is disabled for the next Collection Run.`}
               </p>
             </Card>
 
@@ -956,19 +1017,215 @@ export function ProjectDetailPage() {
                 <div key={grp.category} className="space-y-2">
                   <h4 className="text-xs font-bold text-muted-foreground uppercase tracking-wider">{grp.category}</h4>
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
-                    {grp.items.map((item) => (
-                      <Card key={item.id} className="p-3.5 space-y-1.5 bg-card/50">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-xs text-foreground">{item.name}</span>
-                          <span className="size-2 rounded-full bg-green" title="Online" />
-                        </div>
-                        <p className="text-[11px] text-muted-foreground line-clamp-2">{item.desc}</p>
-                      </Card>
-                    ))}
+                    {grp.items.map((item) => {
+                      const isNas = item.id === 'nas_share'
+                      const isNasSelected = isNas && !useAutoSources && jobSources.includes('nas_share')
+                      return (
+                        <Card
+                          key={item.id}
+                          onClick={
+                            isNas
+                              ? () => {
+                                  setUseAutoSources(false)
+                                  setJobSources(['nas_share'])
+                                  if (nasBrowserFolders.length === 0) {
+                                    void loadNasSourceFolders(nasSourceFolder || '')
+                                  }
+                                }
+                              : undefined
+                          }
+                          className={`p-3.5 space-y-1.5 bg-card/50 ${
+                            isNas ? 'cursor-pointer transition-colors hover:border-primary' : ''
+                          } ${isNasSelected ? 'border-primary ring-1 ring-primary bg-primary-lightest/30' : ''}`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-xs text-foreground">{item.name}</span>
+                            <span className="size-2 rounded-full bg-green" title="Online" />
+                          </div>
+                          <p className="text-[11px] text-muted-foreground line-clamp-2">{item.desc}</p>
+                        </Card>
+                      )
+                    })}
                   </div>
                 </div>
               ))}
             </div>
+
+            {!useAutoSources && jobSources.includes('nas_share') && (
+              <Card className="p-5 space-y-3 border-primary/50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-semibold">NAS Source Directory (Images & Videos)</h4>
+                    <p className="text-xs text-muted-foreground">
+                      Browse and select the NAS folder containing unannotated images or videos.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={nasBrowserLoading || !nasBrowserPath}
+                      onClick={() => {
+                        const parent = nasBrowserPath.split('/').slice(0, -1).join('/')
+                        void loadNasSourceFolders(parent)
+                      }}
+                    >
+                      Up
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        setNasSourceFolder(nasBrowserPath)
+                        setShowJobModal(true)
+                      }}
+                    >
+                      Use This Folder & Launch
+                    </Button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="text-muted-foreground">Current Path:</span>
+                  <code className="rounded bg-muted px-2 py-0.5 font-mono">
+                    /{nasBrowserPath || '(NAS Root)'}
+                  </code>
+                  {nasSourceFolder && (
+                    <Badge variant="secondary" className="font-mono text-[11px]">
+                      Selected: /{nasSourceFolder}
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-md border border-border/60 bg-muted/20 p-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-foreground">
+                      Video Frame Extraction Rate (FPS)
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.05"
+                      max="60"
+                      value={nasVideoFps}
+                      onChange={(e) => setNasVideoFps(e.target.value)}
+                      className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
+                      placeholder="1"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      1 = 1 frame/sec, 0.5 = 1 frame every 2s, 2 = 2 frames/sec
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-foreground">
+                      Max Frames per Video
+                    </label>
+                    <input
+                      type="number"
+                      step="1"
+                      min="1"
+                      max="5000"
+                      value={nasMaxFramesPerVideo}
+                      onChange={(e) => setNasMaxFramesPerVideo(e.target.value)}
+                      className="w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs"
+                      placeholder="120"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Maximum frames extracted from each video file
+                    </p>
+                  </div>
+                </div>
+
+                <div className="rounded-md border border-border/60 bg-muted/10 p-3 space-y-2.5">
+                  <label className="flex items-center gap-2 text-xs font-medium text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={nasAdaptiveEnabled}
+                      onChange={(e) => setNasAdaptiveEnabled(e.target.checked)}
+                      className="rounded border-input"
+                    />
+                    Adaptive Frame Selection (skip unchanged video frames before SAM 3.1)
+                  </label>
+                  {nasAdaptiveEnabled && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">Compare Size</label>
+                        <input
+                          type="text"
+                          value={nasCompareSize}
+                          onChange={(e) => setNasCompareSize(e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                          placeholder="160x90"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">Pixel Diff (1-255)</label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="255"
+                          value={nasPixelThreshold}
+                          onChange={(e) => setNasPixelThreshold(e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">Scene Change (0-1)</label>
+                        <input
+                          type="number"
+                          step="0.005"
+                          min="0"
+                          max="1"
+                          value={nasSceneThreshold}
+                          onChange={(e) => setNasSceneThreshold(e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-muted-foreground">Max Interval (s)</label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          value={nasMaxIntervalSec}
+                          onChange={(e) => setNasMaxIntervalSec(e.target.value)}
+                          className="w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                          placeholder="Strict (none)"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {nasBrowserLoading ? (
+                  <p className="text-xs text-muted-foreground py-3">Loading NAS folders...</p>
+                ) : nasBrowserFolders.length === 0 ? (
+                  <p className="text-xs text-muted-foreground py-3">
+                    No subfolders here. Click "Use This Folder & Launch" to scan files in /{nasBrowserPath || '(NAS Root)'}.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 max-h-56 overflow-y-auto pt-1">
+                    {nasBrowserFolders.map((folder) => {
+                      const fullPath = nasBrowserPath ? `${nasBrowserPath}/${folder}` : folder
+                      const selected = nasSourceFolder === fullPath
+                      return (
+                        <Button
+                          key={fullPath}
+                          size="sm"
+                          variant={selected ? 'default' : 'outline'}
+                          className="justify-start truncate font-mono text-xs"
+                          onClick={() => {
+                            setNasSourceFolder(fullPath)
+                            void loadNasSourceFolders(fullPath)
+                          }}
+                        >
+                          📁 {folder}
+                        </Button>
+                      )
+                    })}
+                  </div>
+                )}
+              </Card>
+            )}
           </TabsContent>
 
           {/* TAB 3: COLLECTION RUNS */}

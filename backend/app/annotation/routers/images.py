@@ -2,6 +2,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import shutil
 import zipfile
 import threading
 from pathlib import Path
@@ -180,6 +181,7 @@ def get_assigned_item_annotation(
         ds = getattr(assignment, "dataset", None)
         if ds and ds.name:
             json_candidates.append(Path("/data/datasets") / ds.name / "images" / f"{stem}.json")
+            json_candidates.append(Path("/data/datasets") / ds.name / "annotations" / f"{stem}.json")
         for jp in json_candidates:
             if jp.is_file():
                 try:
@@ -187,6 +189,39 @@ def get_assigned_item_annotation(
                     break
                 except Exception:
                     pass
+        if annotation_json is None:
+            try:
+                import uuid as _uuid
+                from sqlalchemy import text
+                from app.curation.connectors.nas.base import open_client
+                from app.curation.services.nas_config_service import NasConfigService
+                _uuid.UUID(stem)
+                row = db.execute(
+                    text("SELECT nas_path, annotation_nas_path FROM curation.assets WHERE id = :aid LIMIT 1"),
+                    {"aid": stem},
+                ).first()
+                if row:
+                    nas_path, ann_nas_path = row[0], row[1]
+                    rel_ann = (
+                        ann_nas_path[len("nas://"):].lstrip("/")
+                        if ann_nas_path and str(ann_nas_path).startswith("nas://") and str(ann_nas_path).lower().endswith(".json")
+                        else None
+                    )
+                    if not rel_ann and nas_path and str(nas_path).startswith("nas://"):
+                        img_p = Path(nas_path[len("nas://"):].lstrip("/"))
+                        if img_p.parent.name == "images":
+                            rel_ann = str(img_p.parent.parent / "annotations" / f"{stem}.json")
+                    if rel_ann:
+                        cfg = NasConfigService(db).get()
+                        if cfg is not None:
+                            cache_json = json_candidates[0]
+                            cache_json.parent.mkdir(parents=True, exist_ok=True)
+                            with open_client(NasConfigService(db).params_for(cfg)) as client:
+                                if client.exists(rel_ann):
+                                    client.download(rel_ann, cache_json)
+                                    annotation_json = json.loads(cache_json.read_text(encoding="utf-8"))
+            except Exception:
+                pass
 
     return {
         "item_id": item.id,
@@ -306,16 +341,78 @@ def download_assignment_bundle(
             try:
                 with zipfile.ZipFile(temp_zip, "w", compression=zipfile.ZIP_STORED) as zf:
                     dataset = getattr(assignment, "dataset", None)
+                    # Pre-fetch any missing .json annotations from curation NAS in one SFTP session
+                    missing_stems = {}
+                    for _, relative_path, cache_path in batch_entries:
+                        sidecar_json = cache_path.with_suffix(".json")
+                        if sidecar_json.is_file():
+                            continue
+                        if dataset:
+                            for ds_sub in ("images", "annotations"):
+                                ds_cand = Path("/data/datasets") / dataset.name / ds_sub / f"{cache_path.stem}.json"
+                                if ds_cand.is_file():
+                                    shutil.copy2(str(ds_cand), str(sidecar_json))
+                                    break
+                        if not sidecar_json.is_file():
+                            missing_stems[cache_path.stem] = sidecar_json
+
+                    if missing_stems:
+                        try:
+                            import uuid as _uuid
+                            from sqlalchemy import text
+                            from app.curation.connectors.nas.base import open_client
+                            from app.curation.services.nas_config_service import NasConfigService
+                            valid_uuids = []
+                            for st in missing_stems:
+                                try:
+                                    _uuid.UUID(st)
+                                    valid_uuids.append(st)
+                                except ValueError:
+                                    pass
+                            if valid_uuids:
+                                rows = db.execute(
+                                    text("SELECT id::text, nas_path, annotation_nas_path FROM curation.assets WHERE id::text = ANY(:ids)"),
+                                    {"ids": valid_uuids},
+                                ).fetchall()
+                                to_fetch = []
+                                for aid, nas_path, ann_nas_path in rows:
+                                    rel_ann = (
+                                        ann_nas_path[len("nas://"):].lstrip("/")
+                                        if ann_nas_path and str(ann_nas_path).startswith("nas://") and str(ann_nas_path).lower().endswith(".json")
+                                        else None
+                                    )
+                                    if not rel_ann and nas_path and str(nas_path).startswith("nas://"):
+                                        img_p = Path(nas_path[len("nas://"):].lstrip("/"))
+                                        if img_p.parent.name == "images":
+                                            rel_ann = str(img_p.parent.parent / "annotations" / f"{aid}.json")
+                                    if rel_ann and aid in missing_stems:
+                                        to_fetch.append((rel_ann, missing_stems[aid]))
+                                if to_fetch:
+                                    cfg = NasConfigService(db).get()
+                                    if cfg is not None:
+                                        with open_client(NasConfigService(db).params_for(cfg)) as client:
+                                            for rel_ann, dest_json in to_fetch:
+                                                try:
+                                                    if client.exists(rel_ann):
+                                                        dest_json.parent.mkdir(parents=True, exist_ok=True)
+                                                        client.download(rel_ann, dest_json)
+                                                except Exception:
+                                                    pass
+                        except Exception:
+                            pass
+
                     added_names = set()
                     for _, relative_path, cache_path in batch_entries:
                         zf.write(cache_path, arcname=relative_path)
                         added_names.add(relative_path)
-                        # Include co-located pre-annotated JSON sidecar if present
+                        # Include co-located pre-annotated JSON sidecar in the same directory as the image
                         sidecar_json = cache_path.with_suffix(".json")
                         if not sidecar_json.is_file() and dataset:
-                            ds_sidecar = Path("/data/datasets") / dataset.name / "images" / f"{cache_path.stem}.json"
-                            if ds_sidecar.is_file():
-                                sidecar_json = ds_sidecar
+                            for ds_sub in ("images", "annotations"):
+                                ds_sidecar = Path("/data/datasets") / dataset.name / ds_sub / f"{cache_path.stem}.json"
+                                if ds_sidecar.is_file():
+                                    sidecar_json = ds_sidecar
+                                    break
                         if sidecar_json.is_file():
                             json_arc = str(Path(relative_path).with_suffix(".json"))
                             if json_arc not in added_names:

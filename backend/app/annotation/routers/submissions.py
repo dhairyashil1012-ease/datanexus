@@ -66,6 +66,20 @@ def submit_annotation(
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image file is not part of this assignment")
 
+    if (item.item_state or "").upper() in ("VERIFIED_COMPLETE", "COMPLETED", "DUMPED"):
+        latest_existing = (
+            db.query(AnnotationSubmission)
+            .filter(AnnotationSubmission.assignment_id == assignment.id, AnnotationSubmission.file_id == req.file_id)
+            .order_by(AnnotationSubmission.id.desc())
+            .first()
+        )
+        if latest_existing:
+            return latest_existing
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Item is already finalized ({item.item_state})",
+        )
+
     # 4. JSON validation
     project_task_type = None
     if assignment.dataset and assignment.dataset.project:
@@ -102,6 +116,19 @@ def submit_annotation(
             idempotency_key=f"upload_sub_{sub.id}",
         )
         db.add(upload_job)
+        db.flush()
+        remaining_unsubmitted = (
+            db.query(AssignmentItem)
+            .filter(
+                AssignmentItem.assignment_id == assignment.id,
+                AssignmentItem.item_state.in_(["PENDING", "DOWNLOADING", "ANNOTATING", "REJECTED"]),
+            )
+            .count()
+        )
+        if remaining_unsubmitted == 0:
+            assignment.status = "SUBMITTED_FOR_REVIEW"
+        elif assignment.status in ("PREPARING", "READY"):
+            assignment.status = "IN_PROGRESS"
     else:
         item.item_state = "FAILED"
         item.error = err_msg
@@ -143,6 +170,7 @@ def submit_annotations_bulk(
     }
 
     submitted_sub_ids = []
+    already_submitted_count = 0
     validation_errors = []
 
     project_task_type = None
@@ -156,9 +184,20 @@ def submit_annotations_bulk(
             validation_errors.append({"file_id": fid, "error": "Image file is not part of this assignment"})
             continue
 
+        if (item.item_state or "").upper() in ("VERIFIED_COMPLETE", "COMPLETED", "DUMPED"):
+            already_submitted_count += 1
+            continue
+
         existing = db.query(AnnotationSubmission).filter(AnnotationSubmission.idempotency_key == item_data.idempotency_key).first()
         if existing:
-            submitted_sub_ids.append(existing.id)
+            # If the item was previously rejected and the annotator re-submitted identical content,
+            # allow it to enter review again without touching finalized items.
+            if (item.item_state or "").upper() in ("PENDING", "DOWNLOADING", "ANNOTATING", "REJECTED", "FAILED"):
+                item.item_state = "UPLOAD_PENDING"
+                item.error = None
+                submitted_sub_ids.append(existing.id)
+            else:
+                already_submitted_count += 1
             continue
 
         valid, err_msg = validate_xanylabeling_schema(item_data.annotation_json, task_type=project_task_type)
@@ -198,6 +237,7 @@ def submit_annotations_bulk(
         )
         db.add(batch_job)
 
+    if submitted_sub_ids or already_submitted_count > 0:
         remaining_unsubmitted = (
             db.query(AssignmentItem)
             .filter(
@@ -206,7 +246,7 @@ def submit_annotations_bulk(
             )
             .count()
         )
-        if remaining_unsubmitted == 0:
+        if remaining_unsubmitted == 0 and assignment.status != "COMPLETED":
             assignment.status = "SUBMITTED_FOR_REVIEW"
         elif assignment.status in ("PREPARING", "READY"):
             assignment.status = "IN_PROGRESS"
@@ -214,7 +254,7 @@ def submit_annotations_bulk(
     db.commit()
 
     return BulkAnnotationSubmissionOut(
-        submitted_count=len(submitted_sub_ids),
+        submitted_count=len(submitted_sub_ids) + already_submitted_count,
         errors_count=len(validation_errors),
         validation_errors=validation_errors,
     )
@@ -697,34 +737,30 @@ def _dump_item_files(db: Session, assignment: Assignment, file_rec: Optional[obj
                 ).first()
                 nas_path = row[0] if row else None
                 if nas_path and nas_path.startswith("nas://") and "/images/" in nas_path:
+                    from app.curation.connectors.nas.base import open_client
+                    from app.curation.services.nas_config_service import NasConfigService
                     main_nas_dir = nas_path[len("nas://"):].rsplit("/images/", 1)[0].strip("/")
-                    config_path = resolve_rclone_config_path()
-                    cfg_args = ["--config", config_path] if os.path.exists(config_path) and os.path.getsize(config_path) > 0 else []
-                    remote_images = f"{dataset.remote_name}:{main_nas_dir}/images"
-                    remote_annos = f"{dataset.remote_name}:{main_nas_dir}/annotations"
-                    remote_dump = f"{dataset.remote_name}:{main_nas_dir}/dump"
-                    subprocess.run([settings.RCLONE_BIN, "mkdir", remote_dump, *cfg_args], capture_output=True, text=True, timeout=60)
-                    mv = subprocess.run(
-                        [settings.RCLONE_BIN, "moveto", f"{remote_images}/{img_basename}", f"{remote_dump}/{img_basename}", *cfg_args],
-                        capture_output=True,
-                        text=True,
-                        timeout=120,
-                    )
-                    nas_moved = mv.returncode == 0
-                    if nas_moved:
-                        d1 = subprocess.run(
-                            [settings.RCLONE_BIN, "deletefile", f"{remote_annos}/{json_basename}", *cfg_args],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        d2 = subprocess.run(
-                            [settings.RCLONE_BIN, "deletefile", f"{remote_images}/{json_basename}", *cfg_args],
-                            capture_output=True,
-                            text=True,
-                            timeout=60,
-                        )
-                        nas_json_deleted = d1.returncode == 0 or d2.returncode == 0
+                    cfg = NasConfigService(db).get()
+                    if cfg is not None:
+                        params = NasConfigService(db).params_for(cfg)
+                        with open_client(params) as client:
+                            src_img_rel = f"{main_nas_dir}/images/{img_basename}"
+                            dst_img_rel = f"{main_nas_dir}/dump/{img_basename}"
+                            if client.exists(src_img_rel):
+                                if hasattr(client, "_mkdirs"):
+                                    client._mkdirs(f"{main_nas_dir}/dump")
+                                client._rename(src_img_rel, dst_img_rel)
+                                nas_moved = client.exists(dst_img_rel)
+                            elif client.exists(dst_img_rel):
+                                nas_moved = True
+                            if nas_moved:
+                                for jp_rel in (
+                                    f"{main_nas_dir}/annotations/{json_basename}",
+                                    f"{main_nas_dir}/images/{json_basename}",
+                                ):
+                                    if client.exists(jp_rel):
+                                        client.delete(jp_rel)
+                                        nas_json_deleted = True
             except Exception as nas_exc:
                 logger.warning(f"SFTP NAS dump mirror warning for {img_basename}: {nas_exc}")
 

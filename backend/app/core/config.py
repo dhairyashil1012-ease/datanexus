@@ -59,7 +59,7 @@ class Settings(BaseSettings):
     nas_root: Path = Path("./nas_data")
     work_root: Path = Path("./work_data")
     nas_cache_max_gb: float = 5.0
-    nas_sftp_max_concurrency: int = 1
+    nas_sftp_max_concurrency: int = 6
     nas_sftp_upload_pacing_s: float = 0.2
     nas_offload_cooldown_s: int = 180
     nas_log_file: Path = Path("./logs/nas.log")
@@ -145,7 +145,7 @@ class Settings(BaseSettings):
     nas_upload_retry_limit: int = 5
     nas_upload_cooldown_seconds: int = 180
     nas_cache_max_gb: float = 5.0
-    nas_sftp_max_concurrency: int = 1
+    nas_sftp_max_concurrency: int = 6
     nas_sftp_upload_pacing_s: float = 0.2
     nas_offload_cooldown_s: int = 180
     nas_log_file: Path = Path("./logs/nas.log")

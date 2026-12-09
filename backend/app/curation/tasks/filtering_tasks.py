@@ -261,15 +261,54 @@ def evaluate_transient_candidate_task(
     query: str,
     threshold: float = 0.40,
     fingerprint: str | None = None,
-) -> tuple[str, float | None]:
+    task_type: str | None = None,
+    taxonomy_labels: list[str] | None = None,
+    label_prompts: dict[str, list[str]] | None = None,
+    mask_threshold: float = 0.50,
+    mask_fineness: float = 0.001,
+    annotation_out_dir: str | None = None,
+    extra_flags: dict | None = None,
+):
     """Evaluates a single transient candidate image using SAM 3.1 on GPU.
 
-    Returns (outcome, score) where outcome is 'accept' | 'reject' | 'error'.
+    When task_type is provided, performs filtering AND X-AnyLabeling JSON annotation
+    in a single SAM 3.1 inference pass, returning (outcome, score, annotation_json_path).
+    Otherwise returns (outcome, score) for backwards compatibility.
     """
+    from pathlib import Path
     from app.curation.filtering.sam3_filter import Sam3Verifier, OUTCOME_ACCEPT, OUTCOME_REJECT, OUTCOME_ERROR
 
     try:
         verifier = Sam3Verifier(default_threshold=threshold)
+        if task_type:
+            from app.handoff.auto_annotate import annotate_single_image_with_sam3
+
+            labels = taxonomy_labels or ([query.strip()] if query and query.strip() else ["object"])
+            prompts = label_prompts or {lbl: [lbl] for lbl in labels}
+            out_json_path = (
+                Path(annotation_out_dir) / f"{uuid.uuid4().hex}.json"
+                if annotation_out_dir
+                else None
+            )
+            ok, max_score, _ = annotate_single_image_with_sam3(
+                verifier,
+                Path(image_path),
+                task_type=task_type,
+                taxonomy_labels=labels,
+                label_prompts=prompts,
+                conf_threshold=threshold,
+                mask_threshold=mask_threshold,
+                mask_fineness=mask_fineness,
+                output_json_path=out_json_path,
+                relative_image_path=f"../images/{Path(image_path).name}",
+                extra_flags=extra_flags,
+            )
+            if ok and max_score >= threshold:
+                return OUTCOME_ACCEPT, float(max_score), (str(out_json_path) if out_json_path else None)
+            if out_json_path is not None:
+                out_json_path.unlink(missing_ok=True)
+            return OUTCOME_REJECT, float(max_score), None
+
         outcome, score = verifier.evaluate_asset(
             image_item=image_path,
             query=query,
@@ -279,7 +318,7 @@ def evaluate_transient_candidate_task(
         return outcome, score
     except Exception as exc:
         logger.exception(f"[EARLY RELEVANCE] Inference failed for {image_path}: {exc}")
-        return OUTCOME_ERROR, None
+        return (OUTCOME_ERROR, None, None) if task_type else (OUTCOME_ERROR, None)
 
 
 @celery_app.task(name="app.tasks.filtering_tasks.rerun_relevance_filter", bind=True)
@@ -673,7 +712,13 @@ def run_deduplication(self, job_id: str):
         # resized/re-encoded repeats across jobs are also caught and marked DUPLICATE.
         from app.curation.filtering.structural_verifier import DuplicateCategory
 
-        active_assets = [a for a in assets if a.status != AssetStatus.DUPLICATE]
+        # Skip perceptual/semantic near-duplicate collapsing for user-supplied NAS Share assets
+        # (e.g., sequential video frames in a NAS folder); Level 1 SHA256 exact dedup still applies.
+        active_assets = [
+            a for a in assets
+            if a.status != AssetStatus.DUPLICATE
+            and str(getattr(a.source_type, "value", a.source_type)) != "nas_share"
+        ]
         prior_dedup_assets = [
             pa for pa in prior_project_assets
             if pa.phash is not None or pa.embedding is not None
@@ -954,4 +999,19 @@ def auto_annotate_dataset_task(self, job_id_str: str, dataset_id: int):
     """Executes SAM 3 auto-annotation and catalog population on GPU."""
     from app.handoff.auto_annotate import run_auto_annotate_pipeline
     return run_auto_annotate_pipeline(job_id_str, dataset_id)
+
+
+@celery_app.task(
+    name="app.tasks.filtering_tasks.annotate_batch_missing_jsons_task",
+    queue="filtering",
+)
+def annotate_batch_missing_jsons_task(job_id_str: str, asset_ids: list[str]) -> int:
+    """Generate SAM 3.1 X-AnyLabeling JSON files for staged assets before NAS upload."""
+    from app.handoff.auto_annotate import annotate_assets_locally
+
+    with session_scope() as db:
+        job = JobRepository(db).get(uuid.UUID(job_id_str))
+        if not job:
+            return 0
+        return annotate_assets_locally(db, job, asset_ids)
 

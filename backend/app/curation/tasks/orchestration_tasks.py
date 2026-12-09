@@ -475,6 +475,9 @@ def plan_topup_round(self, job_id: str):
             tasks = task_repo.list_for_job(job_uuid)
 
             def _is_source_exhausted(task) -> bool:
+                src_val = str(getattr(task.source_type, "value", task.source_type))
+                if src_val == "nas_share" and task.status in JOB_SOURCE_TASK_TERMINAL_STATUSES:
+                    return True
                 cp = task.checkpoint or {}
                 disc_exhausted = bool(cp.get("discovery_exhausted"))
                 pending = cp.get("_pending_items") or {}
@@ -519,13 +522,11 @@ def plan_topup_round(self, job_id: str):
 
             if plan is None:
                 shortfall = (job.target_count or 0) - accepted
-                if shortfall > 0:
-                    unexhausted_sources = [s for s in sources if not s.exhausted]
-                    if not unexhausted_sources:
-                        unexhausted_sources = sources
+                unexhausted_sources = [s for s in sources if not s.exhausted]
+                if shortfall > 0 and unexhausted_sources:
                     logger.info(
                         f"Top-up for job {job_id}: round {round_number}, short by {shortfall}. "
-                        f"Continuing infinite replenishment iterations across {len(unexhausted_sources)} source(s)..."
+                        f"Continuing replenishment across {len(unexhausted_sources)} unexhausted source(s)..."
                     )
                     import math
                     per_source = math.ceil(max(25, shortfall) / max(1, len(unexhausted_sources)))

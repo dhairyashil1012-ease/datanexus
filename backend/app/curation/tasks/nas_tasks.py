@@ -870,15 +870,6 @@ def consolidate_job_dataset_on_nas(self_or_job_id, job_id: str | None = None) ->
             consolidation_lock.release()
         except Exception:
             pass
-
-
-@celery_app.task(name="app.tasks.nas_tasks.monitor_nas_health", ignore_result=True)
-def monitor_nas_health() -> None:
-    """Periodic Celery Beat task that probes NAS health under a Redis distributed lock."""
-    from app.core.services.nas_health_service import run_health_probe
-
-    with session_scope() as db:
-        run_health_probe(db)
         if task_self and hasattr(task_self, "retry"):
             retries = getattr(getattr(task_self, "request", None), "retries", 0)
             if retries < 30:
@@ -894,15 +885,6 @@ def monitor_nas_health() -> None:
             consolidation_lock.release()
         except Exception:
             pass
-
-
-@celery_app.task(name="app.tasks.nas_tasks.monitor_nas_health", ignore_result=True)
-def monitor_nas_health() -> None:
-    """Periodic Celery Beat task that probes NAS health under a Redis distributed lock."""
-    from app.core.services.nas_health_service import run_health_probe
-
-    with session_scope() as db:
-        run_health_probe(db)
         if task_self and hasattr(task_self, "retry"):
             retries = getattr(getattr(task_self, "request", None), "retries", 0)
             if retries < 30:
@@ -941,8 +923,32 @@ def monitor_nas_health() -> None:
             if a.nas_path:
                 accepted_filenames.add(Path(a.nas_path).name)
 
+        # Only prune files that explicitly belong to THIS job and were rejected/duplicate/surplus;
+        # never delete existing files from other jobs, manual uploads, or earlier runs.
+        this_job_unaccepted = db.execute(
+            select(Asset.id, Asset.nas_path).where(
+                Asset.job_id == job_uuid,
+                Asset.status.notin_([
+                    AssetStatus.COMPLETED,
+                    AssetStatus.NAS_VERIFIED,
+                    AssetStatus.RELEVANCE_PASSED,
+                    AssetStatus.READY_FOR_UPLOAD,
+                    AssetStatus.UPLOADING,
+                ]),
+            )
+        ).all()
+        prune_ids = {str(a_id) for a_id, _ in this_job_unaccepted}
+        prune_filenames = {f"{a_id}.jpg" for a_id, _ in this_job_unaccepted}
+        for _, a_nas in this_job_unaccepted:
+            if a_nas:
+                prune_filenames.add(Path(a_nas).name)
+
     try:
         with open_client(params) as client:
+            if not (job_folder and client.exists(remote_job_dir)):
+                remote_job_dir = storage_path
+                images_dir = f"{remote_job_dir}/images"
+                annotations_dir = f"{remote_job_dir}/annotations"
             _ensure_dir(client, images_dir)
     
             all_entries = list(client.walk(remote_job_dir))
@@ -1010,8 +1016,8 @@ def monitor_nas_health() -> None:
                 for top_entry in top_entries:
                     if not top_entry.is_dir:
                         continue
-                    # Preserve the consolidated images directory
-                    if top_entry.name == "images":
+                    # Preserve the consolidated images and dump directories
+                    if top_entry.name in ("images", "dump"):
                         continue
                     # If annotations directory exists but has no annotations, purge it
                     if top_entry.name == "annotations":
@@ -1031,11 +1037,11 @@ def monitor_nas_health() -> None:
             except Exception as e:
                 logger.warning(f"[CONSOLIDATE] Error while purging staging subdirs: {e}")
 
-            # Prune any duplicate, rejected, or unaccepted files from the final images directory
+            # Prune only files belonging to THIS job that were rejected/duplicate/surplus
             for entry in list(client.walk(images_dir)):
                 fn = Path(entry.path).name
                 stem = Path(entry.path).stem
-                if stem not in accepted_ids and fn not in accepted_filenames:
+                if (stem in prune_ids or fn in prune_filenames) and stem not in accepted_ids:
                     try:
                         client.delete(entry.path)
                         logger.info(f"[CONSOLIDATE] Pruned duplicate/rejected image from NAS images directory: {entry.path}")
@@ -1046,7 +1052,7 @@ def monitor_nas_health() -> None:
                 for entry in list(client.walk(annotations_dir)):
                     fn = Path(entry.path).name
                     stem = Path(entry.path).stem
-                    if stem not in accepted_ids and fn not in accepted_filenames:
+                    if (stem in prune_ids or fn in prune_filenames) and stem not in accepted_ids:
                         try:
                             client.delete(entry.path)
                         except Exception:

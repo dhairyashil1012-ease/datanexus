@@ -37,14 +37,12 @@ def validate_xanylabeling_schema(data: Dict[str, Any], task_type: Optional[str] 
 
     tt = (task_type or data.get("flags", {}).get("task_type") or "").upper().strip()
 
-    # 1. Image Classification: shapes can be empty if image-level flags/categories exist
+    # 1. Image Classification: empty shapes/flags are permitted so Admin can review (Accept/Dump/Reject)
     if tt in ("CLASSIFICATION", "IMAGE_CLASSIFICATION"):
         flags = data.get("flags", {})
         shapes = data.get("shapes", [])
-        has_flag_label = any(k for k, v in flags.items() if v is True and k != "task_type") or "category" in flags or "class" in flags or "label" in flags
-        has_shape_label = any(isinstance(s, dict) and s.get("label") for s in shapes) if isinstance(shapes, list) else False
-        if not has_flag_label and not has_shape_label and not shapes:
-            return False, "Classification task requires at least one image-level category tag in 'flags' or 'shapes'"
+        if not isinstance(shapes, list):
+            return False, "Missing or invalid 'shapes' list in annotation JSON"
         return True, None
 
     # For other tasks, shapes list is expected
@@ -53,22 +51,17 @@ def validate_xanylabeling_schema(data: Dict[str, Any], task_type: Optional[str] 
 
     shapes = data.get("shapes", [])
 
-    # Negative / background images are permitted with empty shapes
+    # Negative / cleared-annotation images (shapes == []) are permitted so Admin can review & decide Dump vs Re-annotate
     if len(shapes) == 0:
-        if data.get("mask_base64") or data.get("mask_path"):
-            pass
-        elif data.get("flags", {}).get("background") or data.get("flags", {}).get("negative"):
+        if not data.get("mask_base64") and not data.get("mask_path") and not data.get("mask"):
             return True, None
-        elif tt == "SEMANTIC_SEGMENTATION":
-            if not data.get("mask_base64") and not data.get("mask_path") and not data.get("mask"):
-                return False, "Semantic segmentation requires pixel mask ('mask_base64'/'mask_path') or semantic region shapes"
 
     # 2. Semantic Segmentation contract
     if tt in ("SEMANTIC_SEGMENTATION",):
         has_mask_ref = bool(data.get("mask_path") or data.get("mask_base64") or data.get("mask"))
         has_shapes = len(shapes) > 0 and all(isinstance(s, dict) and s.get("label") for s in shapes)
         if not has_mask_ref and not has_shapes:
-            return False, "Semantic segmentation requires a valid pixel-level mask ('mask_base64' / 'mask_path') or semantic polygon regions"
+            return True, None
         if data.get("mask_base64"):
             import base64
             try:
@@ -365,9 +358,10 @@ def upload_and_verify_annotation(
         finally:
             Path(tmp_local).unlink(missing_ok=True)
 
-    # Mark item submitted for admin review
-    item.item_state = "SUBMITTED"
-    item.error = None
+    # Mark item submitted for admin review (never overwrite already-accepted or dumped items)
+    if (item.item_state or "").upper() not in ("VERIFIED_COMPLETE", "COMPLETED", "DUMPED"):
+        item.item_state = "SUBMITTED"
+        item.error = None
     if sub.validation_state not in ("APPROVED", "REJECTED"):
         sub.validation_state = "VALID"
     sub.error = None
@@ -654,10 +648,11 @@ def upload_and_verify_annotations_batch(
     # Clean up local staging directory
     shutil.rmtree(batch_staging_dir, ignore_errors=True)
 
-    # Update database items in one single commit (submitted for admin review)
+    # Update database items in one single commit (submitted for admin review; never overwrite finalized items)
     for sub, item, _ in valid_subs:
-        item.item_state = "SUBMITTED"
-        item.error = None
+        if (item.item_state or "").upper() not in ("VERIFIED_COMPLETE", "COMPLETED", "DUMPED"):
+            item.item_state = "SUBMITTED"
+            item.error = None
         if sub.validation_state not in ("APPROVED", "REJECTED"):
             sub.validation_state = "VALID"
         sub.error = None

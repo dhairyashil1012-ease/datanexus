@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
+import { toast } from 'sonner'
 import { NasStatusPill } from '@/components/nas/NasStatusPill'
 import { useAuth } from '@/lib/auth'
 import { useTheme } from '@/theme/redxColors'
@@ -24,6 +25,7 @@ interface PendingBatchNotif {
   pending_review: number
   image_count: number
   status: string
+  updated_at?: string | null
 }
 
 export function Topbar({ title, left, right }: { title: string; left?: ReactNode; right?: ReactNode }) {
@@ -33,6 +35,8 @@ export function Topbar({ title, left, right }: { title: string; left?: ReactNode
   const [notifications, setNotifications] = useState<PendingBatchNotif[]>([])
   const [loadingNotif, setLoadingNotif] = useState(false)
   const bellRef = useRef<HTMLDivElement>(null)
+  const prevNotifsRef = useRef<Map<number, { pending_review: number; updated_at?: string | null }>>(new Map())
+  const notifInitRef = useRef(false)
 
   const canReview = Boolean(
     user && ['SUPER_ADMIN', 'ADMIN', 'DATA_ENGINEER', 'REVIEWER'].includes(user.role),
@@ -55,11 +59,30 @@ export function Topbar({ title, left, right }: { title: string; left?: ReactNode
               pending_review: pend,
               image_count: b.image_count,
               status: b.status,
+              updated_at: b.updated_at ?? null,
             })
           }
         }
       }
       list.sort((a, b) => b.assignment_id - a.assignment_id)
+      if (notifInitRef.current) {
+        for (const n of list) {
+          const prev = prevNotifsRef.current.get(n.assignment_id)
+          const isNewOrUpdated =
+            !prev ||
+            n.pending_review > prev.pending_review ||
+            (n.updated_at && prev.updated_at && n.updated_at !== prev.updated_at)
+          if (isNewOrUpdated) {
+            toast.info(
+              `${n.annotator_username} submitted ${n.pending_review > 0 ? `${n.pending_review} image(s) for review` : `Batch #${n.assignment_id}`} (${n.project_name})`,
+            )
+          }
+        }
+      }
+      prevNotifsRef.current = new Map(
+        list.map((n) => [n.assignment_id, { pending_review: n.pending_review, updated_at: n.updated_at }]),
+      )
+      notifInitRef.current = true
       setNotifications(list)
     } catch {
       // Ignore background polling errors

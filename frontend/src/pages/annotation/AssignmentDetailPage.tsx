@@ -23,7 +23,7 @@ import {
   AssignmentItem,
   AssignmentItemAnnotationPayload,
 } from '@/api/annotation'
-import { ArrowLeftIcon, BanIcon, CheckCircle2Icon, ChevronLeftIcon, ChevronRightIcon, EyeIcon, ImageIcon, PauseIcon, PlayIcon, SendIcon, Trash2Icon, XCircleIcon } from 'lucide-react'
+import { ArrowLeftIcon, BanIcon, CheckCircle2Icon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon, EyeIcon, ImageIcon, PauseIcon, PlayIcon, SendIcon, Trash2Icon, XCircleIcon } from 'lucide-react'
 
 export function AssignmentDetailPage() {
   const { assignmentId } = useParams<{ assignmentId: string }>()
@@ -33,6 +33,7 @@ export function AssignmentDetailPage() {
   const [items, setItems] = useState<AssignmentItem[]>([])
   const [loading, setLoading] = useState(true)
   const [actionBusy, setActionBusy] = useState(false)
+  const [showJson, setShowJson] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [inspectPayload, setInspectPayload] = useState<AssignmentItemAnnotationPayload | null>(null)
   const [inspectImageUrl, setInspectImageUrl] = useState<string | null>(null)
@@ -118,7 +119,7 @@ export function AssignmentDetailPage() {
   }
 
   const doneStates = new Set(['SUBMITTED', 'UPLOAD_PENDING', 'VERIFIED_COMPLETE', 'COMPLETED', 'BACKGROUND_DECLARED'])
-  const pendingReviewStates = new Set(['SUBMITTED', 'UPLOAD_PENDING', 'BACKGROUND_DECLARED', 'PENDING', 'DOWNLOADING', 'ANNOTATING'])
+  const pendingReviewStates = new Set(['SUBMITTED', 'UPLOAD_PENDING', 'BACKGROUND_DECLARED', 'FAILED'])
   const acceptedStates = new Set(['VERIFIED_COMPLETE', 'COMPLETED'])
   const completedItems = items.filter((i) => doneStates.has((i.item_state || i.status || '').toUpperCase())).length
   const acceptedItems = items.filter((i) => acceptedStates.has((i.item_state || '').toUpperCase())).length
@@ -418,7 +419,7 @@ export function AssignmentDetailPage() {
 
       {/* Visual Annotation & JSON Inspector Modal */}
       <Dialog open={Boolean(inspectPayload || inspectLoading || inspectError)} onOpenChange={(open) => !open && closeInspector()}>
-        <DialogContent className="max-w-5xl w-[calc(100vw-2rem)] max-h-[90vh] overflow-y-auto">
+        <DialogContent className="max-w-6xl w-[calc(100vw-2rem)] max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="text-base font-semibold truncate">
               {inspectPayload?.file_path || 'Annotation Inspector'}
@@ -435,7 +436,7 @@ export function AssignmentDetailPage() {
           ) : inspectError ? (
             <div className="rounded-md bg-destructive/15 p-4 text-sm text-destructive">{inspectError}</div>
           ) : inspectPayload && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2">
+            <div className="space-y-3 pt-2">
               {/* Annotated Image with SVG Boxes/Polygons Overlay */}
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-muted-foreground">Annotated Image Preview</div>
@@ -445,7 +446,7 @@ export function AssignmentDetailPage() {
                       <img
                         src={inspectImageUrl}
                         alt={inspectPayload.file_path}
-                        className="block max-h-[60vh] w-auto h-auto"
+                        className="block max-h-[65vh] w-auto h-auto"
                         onLoad={(e) => {
                           const im = e.currentTarget
                           if (im.naturalWidth && im.naturalHeight) {
@@ -590,14 +591,23 @@ export function AssignmentDetailPage() {
                 </div>
               </div>
 
-              {/* Raw JSON Annotation Viewer */}
-              <div className="space-y-2 flex flex-col">
-                <div className="text-xs font-semibold text-muted-foreground">Annotation JSON</div>
-                <pre className="flex-1 max-h-[60vh] overflow-auto rounded-md border bg-muted/40 p-3 text-[11px] font-mono leading-relaxed">
-                  {inspectPayload.annotation_json
-                    ? JSON.stringify(inspectPayload.annotation_json, null, 2)
-                    : 'No JSON annotation found for this image.'}
-                </pre>
+              {/* Collapsible Raw JSON Annotation Dropdown */}
+              <div className="border rounded-md">
+                <button
+                  type="button"
+                  onClick={() => setShowJson((v) => !v)}
+                  className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted/40 transition-colors"
+                >
+                  <span>Annotation JSON ({inspectPayload.annotation_json?.shapes?.length ?? 0} shapes)</span>
+                  {showJson ? <ChevronUpIcon className="size-4" /> : <ChevronDownIcon className="size-4" />}
+                </button>
+                {showJson && (
+                  <pre className="max-h-[45vh] overflow-auto border-t bg-muted/40 p-3 text-[11px] font-mono leading-relaxed">
+                    {inspectPayload.annotation_json
+                      ? JSON.stringify(inspectPayload.annotation_json, null, 2)
+                      : 'No JSON annotation found for this image.'}
+                  </pre>
+                )}
               </div>
             </div>
           )}

@@ -882,6 +882,14 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
                     res = None
 
             # 3. Write XAnyLabeling JSON and standard label files
+            is_cls_task = task_type in ("CLASSIFICATION", "IMAGE_CLASSIFICATION")
+            if (is_cls_task and not cls_flags and not shapes) or (not is_cls_task and not shapes):
+                from app.curation.domain.enums import AssetStatus
+                a.status = AssetStatus.RELEVANCE_REJECTED
+                a.annotation_nas_path = None
+                logger.info(f"[AUTO ANNOTATE] Rejected asset {a.id}: SAM 3.1 produced 0 valid detections/masks for {taxonomy_labels}")
+                continue
+
             xany_flags: Dict[str, Any] = {"task_type": task_type}
             xany_flags.update(cls_flags)
             xany_json = normalize_xanylabeling_payload(
@@ -1081,3 +1089,253 @@ def run_auto_annotate_pipeline(job_id_str: str, dataset_id: int) -> Dict[str, An
     finally:
         shared_nas.reset()
         db.close()
+
+
+def annotate_single_image_with_sam3(
+    verifier: Any,
+    image_path: Path,
+    *,
+    task_type: str,
+    taxonomy_labels: List[str],
+    label_prompts: Dict[str, List[str]],
+    conf_threshold: float,
+    mask_threshold: float,
+    mask_fineness: float,
+    output_json_path: Optional[Path] = None,
+    relative_image_path: Optional[str] = None,
+    extra_flags: Optional[Dict[str, Any]] = None,
+) -> tuple[bool, float, Optional[Dict[str, Any]]]:
+    """Run SAM 3.1 once on an image to both verify relevance and build contract-compliant X-AnyLabeling JSON."""
+    import torch
+    from contextlib import nullcontext
+
+    task_norm = str(task_type or "OBJECT_DETECTION").upper().strip()
+    seg_tasks = {"SEGMENTATION", "INSTANCE_SEGMENTATION", "SEMANTIC_SEGMENTATION"}
+    autocast_ctx = (
+        torch.autocast("cuda", dtype=torch.bfloat16)
+        if torch.cuda.is_available()
+        else nullcontext()
+    )
+
+    with Image.open(image_path) as pil_im:
+        pil_rgb = ImageOps.exif_transpose(pil_im).convert("RGB")
+        img_w, img_h = pil_rgb.size
+
+    shapes: List[Dict[str, Any]] = []
+    cls_flags: Dict[str, Any] = {}
+    max_score = 0.0
+
+    with torch.inference_mode(), autocast_ctx:
+        state = verifier._processor.set_image(verifier._load_pil(pil_rgb))
+        for label_name in taxonomy_labels:
+            prompts_for_label = label_prompts.get(label_name, [label_name])
+            for prompt_text in prompts_for_label:
+                res = verifier.infer_concept(
+                    state,
+                    prompt_text,
+                    need_masks=(task_norm in seg_tasks),
+                    min_score=conf_threshold,
+                    mask_threshold=mask_threshold,
+                )
+                if res.get("state") is not None:
+                    state = res["state"]
+                scores = res.get("scores", np.array([]))
+                boxes = res.get("boxes")
+                masks = res.get("masks")
+                infer_w, infer_h = res.get("image_size") or (img_w, img_h)
+                if boxes is None or len(scores) == 0:
+                    continue
+
+                boxes_np = boxes.detach().cpu().numpy() if hasattr(boxes, "detach") else np.asarray(boxes)
+                masks_np = (
+                    masks.detach().cpu().numpy()
+                    if (masks is not None and hasattr(masks, "detach"))
+                    else (np.asarray(masks) if masks is not None else None)
+                )
+                scale_x = float(img_w) / float(infer_w) if infer_w else 1.0
+                scale_y = float(img_h) / float(infer_h) if infer_h else 1.0
+
+                for b_idx, (score, box) in enumerate(zip(scores, boxes_np)):
+                    score_f = float(score)
+                    if score_f > max_score:
+                        max_score = score_f
+                    if score_f < conf_threshold:
+                        continue
+                    x0, y0, x1, y1 = box
+                    x0 = max(0.0, min(float(img_w), float(x0) * scale_x))
+                    y0 = max(0.0, min(float(img_h), float(y0) * scale_y))
+                    x1 = max(0.0, min(float(img_w), float(x1) * scale_x))
+                    y1 = max(0.0, min(float(img_h), float(y1) * scale_y))
+                    if (x1 - x0) <= 2 or (y1 - y0) <= 2:
+                        continue
+
+                    if task_norm in seg_tasks:
+                        m_item = masks_np[b_idx] if (masks_np is not None and b_idx < len(masks_np)) else None
+                        polygon_pts: List[List[float]] = []
+                        if m_item is not None:
+                            m = m_item[0] if m_item.ndim == 3 else m_item
+                            m_uint8 = (m > mask_threshold).astype(np.uint8) if m.dtype.kind == "f" else (m > 0).astype(np.uint8)
+                            if m_uint8.shape != (img_h, img_w):
+                                m_uint8 = cv2.resize(m_uint8, (img_w, img_h), interpolation=cv2.INTER_NEAREST)
+                            contours, _ = cv2.findContours(m_uint8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                            if contours:
+                                largest_c = max(contours, key=cv2.contourArea)
+                                if cv2.contourArea(largest_c) > 1.0:
+                                    approx = cv2.approxPolyDP(largest_c, mask_fineness * cv2.arcLength(largest_c, True), True)
+                                    if len(approx) >= 3:
+                                        polygon_pts = [[round(float(p[0][0]), 2), round(float(p[0][1]), 2)] for p in approx]
+                        if not polygon_pts:
+                            continue
+                        shapes.append({
+                            "label": label_name,
+                            "score": round(score_f, 4),
+                            "points": polygon_pts,
+                            "group_id": None,
+                            "shape_type": "polygon",
+                            "flags": {"auto_annotated": True, "task_type": "segmentation"},
+                            "mask": None,
+                        })
+                    elif task_norm in ("OCR", "TEXT_RECOGNITION"):
+                        shapes.append({
+                            "label": label_name,
+                            "score": round(score_f, 4),
+                            "points": [
+                                [round(x0, 2), round(y0, 2)],
+                                [round(x1, 2), round(y0, 2)],
+                                [round(x1, 2), round(y1, 2)],
+                                [round(x0, 2), round(y1, 2)],
+                            ],
+                            "group_id": None,
+                            "shape_type": "polygon",
+                            "flags": {"auto_annotated": True, "text": label_name},
+                            "mask": None,
+                        })
+                    elif task_norm in ("CLASSIFICATION", "IMAGE_CLASSIFICATION"):
+                        cls_flags[label_name] = True
+                    else:
+                        shapes.append({
+                            "label": label_name,
+                            "score": round(score_f, 4),
+                            "points": [[round(x0, 2), round(y0, 2)], [round(x1, 2), round(y1, 2)]],
+                            "group_id": None,
+                            "shape_type": "rectangle",
+                            "flags": {"auto_annotated": True, "task_type": "object_detection"},
+                            "mask": None,
+                        })
+
+    is_cls_task = task_norm in ("CLASSIFICATION", "IMAGE_CLASSIFICATION")
+    if (is_cls_task and not cls_flags and not shapes) or (not is_cls_task and not shapes):
+        return False, max_score, None
+
+    xany_flags: Dict[str, Any] = {"task_type": task_norm}
+    if isinstance(extra_flags, dict):
+        xany_flags.update(extra_flags)
+    xany_flags.update(cls_flags)
+    rel_img = relative_image_path or image_path.name
+    xany_json = normalize_xanylabeling_payload(
+        {
+            "version": "2.4.0",
+            "flags": xany_flags,
+            "shapes": shapes,
+            "imagePath": rel_img,
+            "imageData": None,
+            "imageHeight": img_h,
+            "imageWidth": img_w,
+        },
+        relative_image_path=rel_img,
+        width=img_w,
+        height=img_h,
+    )
+    if output_json_path is not None:
+        output_json_path.parent.mkdir(parents=True, exist_ok=True)
+        output_json_path.write_text(json.dumps(xany_json, indent=2), encoding="utf-8")
+
+    return True, max_score, xany_json
+
+
+def annotate_assets_locally(db: Any, job: Job, asset_ids: List[str]) -> int:
+    """Generate contract-compliant X-AnyLabeling JSON files for staged local assets using SAM 3.1."""
+    import torch
+    from app.curation.domain.enums import AssetStatus
+    from app.curation.filtering.sam3_filter import Sam3Verifier
+
+    if not asset_ids:
+        return 0
+
+    proj = db.query(Project).filter(Project.id == job.project_id).first() if job.project_id else None
+    raw_task_type = (
+        (job.config.get("task_type") if isinstance(job.config, dict) else None)
+        or (proj.task_type if proj else None)
+        or "OBJECT_DETECTION"
+    )
+    task_type = str(raw_task_type).upper().strip()
+
+    taxonomy_labels = _resolve_taxonomy_labels(proj, job)
+    label_prompts = _resolve_label_prompts(proj, job, taxonomy_labels)
+    conf_threshold, mask_threshold, mask_fineness = resolve_auto_annotate_thresholds(
+        getattr(job, "config", None),
+        proj.ai_config if proj else None,
+    )
+
+    asset_uuids = []
+    for aid in asset_ids:
+        try:
+            asset_uuids.append(UUID(str(aid)))
+        except Exception as exc:
+            logger.warning(f"[AUTO ANNOTATE] Invalid asset UUID {aid!r}: {exc}")
+    if not asset_uuids:
+        return 0
+
+    assets = db.query(Asset).filter(Asset.id.in_(asset_uuids)).all()
+    if not assets:
+        return 0
+
+    verifier = Sam3Verifier(default_threshold=conf_threshold)
+
+    generated = 0
+    for idx_a, a in enumerate(assets):
+        if not a.nas_path or str(a.nas_path).startswith("nas://"):
+            continue
+        img_path = Path(a.nas_path)
+        if not img_path.is_file():
+            continue
+        if (
+            a.annotation_nas_path
+            and Path(a.annotation_nas_path).suffix.lower() == ".json"
+            and Path(a.annotation_nas_path).is_file()
+        ):
+            continue
+
+        try:
+            ann_dir = (img_path.parent.parent / "annotations") if img_path.parent.name == "images" else (img_path.parent / "annotations")
+            json_path = ann_dir / f"{a.id}.json"
+            rel_img_path = f"../images/{img_path.name}" if img_path.parent.name == "images" else img_path.name
+
+            ok, _, _ = annotate_single_image_with_sam3(
+                verifier,
+                img_path,
+                task_type=task_type,
+                taxonomy_labels=taxonomy_labels,
+                label_prompts=label_prompts,
+                conf_threshold=conf_threshold,
+                mask_threshold=mask_threshold,
+                mask_fineness=mask_fineness,
+                output_json_path=json_path,
+                relative_image_path=rel_img_path,
+            )
+            if not ok:
+                a.status = AssetStatus.RELEVANCE_REJECTED
+                a.annotation_nas_path = None
+                logger.info(f"[AUTO ANNOTATE] Rejected asset {a.id}: SAM 3.1 produced 0 valid detections/masks for {taxonomy_labels}")
+                continue
+
+            a.annotation_nas_path = str(json_path)
+            generated += 1
+
+            if (idx_a + 1) % 50 == 0 and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception as exc:
+            logger.warning(f"[AUTO ANNOTATE] Failed generating JSON for asset {a.id}: {exc}")
+
+    db.commit()
+    return generated

@@ -322,12 +322,22 @@ class KaggleConnector:
         admit_candidate=None,
     ) -> Iterator[RawAssetDraft]:
         """Producer-consumer lazy extraction across one or more .zip archives."""
+        import zipfile
         from PIL import Image
 
         global_idx = 0
         for zpath in zip_files:
-            extractor = LazyZipExtractor(zpath, scratch_root / zpath.stem, interleave_folders=True)
-            total_in_zip = extractor.total_images
+            if not zipfile.is_zipfile(zpath):
+                logger.warning(f"[KAGGLE] Removing corrupt/non-zip archive {zpath} for {slug}")
+                zpath.unlink(missing_ok=True)
+                continue
+            try:
+                extractor = LazyZipExtractor(zpath, scratch_root / zpath.stem, interleave_folders=True)
+                total_in_zip = extractor.total_images
+            except zipfile.BadZipFile:
+                logger.warning(f"[KAGGLE] BadZipFile on {zpath} for {slug}; removing corrupt cache file")
+                zpath.unlink(missing_ok=True)
+                continue
 
             # Skip entire zip if start_index is past it
             if start_index >= global_idx + total_in_zip:

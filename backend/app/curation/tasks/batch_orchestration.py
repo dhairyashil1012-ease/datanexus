@@ -479,6 +479,40 @@ class BatchOrchestrator:
                     a.status = AssetStatus.READY_FOR_UPLOAD
                 valid_assets.append(a)
 
+        # Ensure every accepted local asset has a SAM 3.1 JSON annotation before NAS offload
+        missing_ann_ids = [
+            str(a.id)
+            for a in valid_assets
+            if a.nas_path
+            and Path(a.nas_path).is_file()
+            and (
+                not a.annotation_nas_path
+                or Path(a.annotation_nas_path).suffix.lower() != ".json"
+                or not Path(a.annotation_nas_path).is_file()
+            )
+        ]
+        if missing_ann_ids:
+            self.db.commit()
+            try:
+                from app.curation.tasks.celery_app import celery_app
+                from app.curation.tasks.filtering_tasks import annotate_batch_missing_jsons_task
+
+                if celery_app.conf.task_always_eager:
+                    annotate_batch_missing_jsons_task.apply(args=[str(self.job_id), missing_ann_ids])
+                else:
+                    annotate_batch_missing_jsons_task.apply_async(
+                        args=[str(self.job_id), missing_ann_ids],
+                        queue="filtering",
+                    ).get(timeout=600, disable_sync_subtasks=False)
+                self.db.expire_all()
+                valid_assets = list(
+                    self.db.execute(
+                        select(Asset).where(Asset.id.in_([a.id for a in valid_assets]))
+                    ).scalars().all()
+                )
+            except Exception as ann_exc:
+                logger.warning(f"[BATCH MANIFEST] Pre-upload SAM 3.1 JSON generation skipped/failed: {ann_exc}")
+
         manifest_data = {
             "batch_id": str(batch.id),
             "job_id": str(self.job_id),

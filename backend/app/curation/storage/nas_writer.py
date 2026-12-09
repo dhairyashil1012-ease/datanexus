@@ -654,10 +654,9 @@ def _remote_rel_for(storage_path: str, local_file: Path, job_folder: str | None 
             rel = "/".join(parts[job_indices[-1]:])
         else:
             rel = "/".join(parts[-4:])
-    if job_folder is not None:
-        _job_id_segment, _, remainder = rel.partition("/")
-        if remainder:
-            rel = f"{job_folder}/{remainder}"
+    _job_id_segment, _, remainder = rel.partition("/")
+    if remainder:
+        rel = f"{job_folder}/{remainder}" if job_folder is not None else remainder
     return join_relpath(storage_path, rel)
 
 
@@ -667,7 +666,7 @@ def _remote_rel_for_window(
     storage_path: str,
     local_file: Path,
     job_id: uuid.UUID,
-    job_folder: str,
+    job_folder: str | None,
     batch_index: int,
     window_index: int,
 ) -> str:
@@ -687,9 +686,10 @@ def _remote_rel_for_window(
             f"File is outside the expected candidate window: {local_file}"
         )
 
-    remote_relative = "/".join(
-        [job_folder, expected[1], expected[2], *parts[3:]]
-    )
+    segs = [expected[1], expected[2], *parts[3:]]
+    if job_folder is not None:
+        segs.insert(0, job_folder)
+    remote_relative = "/".join(segs)
     return join_relpath(storage_path, remote_relative)
 
 
@@ -735,13 +735,14 @@ class NasBatchWriter:
             return {"status": "failed", "reason": "batch_not_found"}
 
         job = self.db.execute(select(Job).where(Job.id == transfer.job_id)).scalar_one_or_none()
-        job_folder = job_folder_name(job.name if job else None, transfer.job_id)
 
         from app.curation.domain.nas_resolver import resolve_job_nas_destination
         effective_storage_path = resolve_job_nas_destination(
             job,
             default_storage=transfer.remote_path,
         )
+        # Write directly into the configured NAS destination without nesting an extra job_folder
+        job_folder = None if effective_storage_path else job_folder_name(job.name if job else None, transfer.job_id)
 
         if not effective_storage_path:
             logger.info(f"[NAS WRITER] Transfer {transfer_id} has no NAS destination. Marking completed (stored locally).")
@@ -1183,10 +1184,11 @@ class NasBatchWriter:
         if manifest_path and manifest_path.exists():
             try:
                 owner_tag = getattr(self.lock, "owner_token", "default")[:8] if self.lock else "direct"
+                base_prefix = f"{storage_path}/{job_folder}" if job_folder is not None else storage_path
                 if window_id is not None and window_index is not None:
-                    manifest_remote_rel = f"{storage_path}/{job_folder}/batch_{batch.batch_index:03d}/window_{int(window_index):04d}/manifest.json"
+                    manifest_remote_rel = f"{base_prefix}/batch_{batch.batch_index:03d}/window_{int(window_index):04d}/manifest.json"
                 else:
-                    manifest_remote_rel = f"{storage_path}/{job_folder}/batch_{batch.batch_index:03d}/manifest.json"
+                    manifest_remote_rel = f"{base_prefix}/batch_{batch.batch_index:03d}/manifest.json"
                 manifest_tmp = f"{manifest_remote_rel}.{transfer_id.hex[:8]}.{owner_tag}.part"
                 client._upload(manifest_path, manifest_tmp)
                 self._safe_publish(client, manifest_tmp, manifest_remote_rel, compute_file_sha256(manifest_path))

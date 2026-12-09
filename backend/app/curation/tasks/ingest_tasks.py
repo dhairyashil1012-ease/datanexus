@@ -214,19 +214,37 @@ def _run_item_download(
 
         job_config = task.job.config if task.job else {}
         proj_ai = None
+        proj_obj = None
         if task.job and getattr(task.job, "project_id", None):
             try:
                 from app.project.models import Project
 
                 with session_scope() as proj_db:
-                    proj = proj_db.query(Project).filter(Project.id == task.job.project_id).first()
-                    if proj and isinstance(proj.ai_config, dict):
-                        proj_ai = dict(proj.ai_config)
+                    proj_obj = proj_db.query(Project).filter(Project.id == task.job.project_id).first()
+                    if proj_obj and isinstance(proj_obj.ai_config, dict):
+                        proj_ai = dict(proj_obj.ai_config)
+                    if proj_obj:
+                        proj_db.expunge(proj_obj)
             except Exception:
                 pass
         relevance_thresh = resolve_job_relevance_threshold(job_config, proj_ai, default=0.40)
 
-        accepted = downloaded = rejected = 0
+        from app.handoff.auto_annotate import (
+            _resolve_taxonomy_labels,
+            _resolve_label_prompts,
+            resolve_auto_annotate_thresholds,
+        )
+        single_pass_task_type = str(
+            (job_config.get("task_type") if isinstance(job_config, dict) else None)
+            or (proj_obj.task_type if proj_obj else None)
+            or "OBJECT_DETECTION"
+        ).upper().strip()
+        single_pass_labels = _resolve_taxonomy_labels(proj_obj, task.job)
+        single_pass_prompts = _resolve_label_prompts(proj_obj, task.job, single_pass_labels)
+        _, single_pass_mask_thresh, single_pass_mask_fineness = resolve_auto_annotate_thresholds(job_config, proj_ai)
+        single_pass_ann_dir = get_settings().work_root / "_shared_cache" / "sam3_annotations" / str(job_uuid)
+
+        accepted = downloaded = rejected = sam3_submissions = 0
 
         def mark_draft_reservation_failed(draft) -> None:
             metadata = getattr(draft, "metadata", None) or {}
@@ -259,13 +277,31 @@ def _run_item_download(
                             on_progress({"rejected": 1})
                             continue
 
-                        from app.curation.services.relevance_gate_service import evaluate_transient_candidate
-                        outcome, score = evaluate_transient_candidate(
+                        draft_meta = getattr(draft, "metadata", None) or {}
+                        video_extra_flags = {}
+                        if "frame_index" in draft_meta:
+                            video_extra_flags["video_frame_index"] = draft_meta["frame_index"]
+                        if "video_timestamp_s" in draft_meta:
+                            video_extra_flags["video_timestamp_s"] = draft_meta["video_timestamp_s"]
+
+                        from app.curation.services.relevance_gate_service import evaluate_transient_candidate_and_annotate
+                        sam3_submissions += 1
+                        outcome, score, ann_json_path = evaluate_transient_candidate_and_annotate(
                             image_path=draft.local_tmp_path,
                             query=job_query,
                             threshold=relevance_thresh,
                             min_resolution=min_res,
+                            task_type=single_pass_task_type,
+                            taxonomy_labels=single_pass_labels,
+                            label_prompts=single_pass_prompts,
+                            mask_threshold=single_pass_mask_thresh,
+                            mask_fineness=single_pass_mask_fineness,
+                            annotation_out_dir=single_pass_ann_dir,
+                            extra_flags=video_extra_flags or None,
                         )
+                        if outcome == "accept" and ann_json_path:
+                            draft.annotation_tmp_path = Path(ann_json_path)
+                            draft.annotation_format = "coco_json"
                         if outcome != "accept":
                             try:
                                 with session_scope() as db_sess:
@@ -1069,11 +1105,28 @@ def download_nas_share_shard(self, job_id: str, job_source_task_id: str, item_di
         if task and task.status in ("completed", "skipped", "failed"):
             return {"skipped": True, "reason": f"source_task_status={task.status}"}
         min_res = tuple(task.job.config.get("min_resolution", (64, 64))) if task and task.job else (64, 64)
+        nas_cfg = (task.job.config.get("nas_share") or {}) if task and task.job else {}
+        nas_source_folder = nas_cfg.get("source_folder")
+        nas_video_fps = float(nas_cfg.get("video_fps", 1.0) or 1.0)
+        nas_max_frames = int(nas_cfg.get("max_frames_per_video", 120) or 120)
+        from app.curation.connectors.adaptive_frame_selector import AdaptiveFrameConfig
+        adaptive_cfg = AdaptiveFrameConfig.from_nas_config(nas_cfg)
 
     # Credentials are resolved here, inside the worker, from the encrypted config —
     # never carried in item_dict (which is stored in Celery messages/checkpoints).
     params = get_saved_params()
-    connector = NasShareConnector(params, min_resolution=min_res) if params is not None else None
+    connector = (
+        NasShareConnector(
+            params,
+            min_resolution=min_res,
+            source_folder=nas_source_folder,
+            video_fps=nas_video_fps,
+            max_frames_per_video=nas_max_frames,
+            adaptive_config=adaptive_cfg,
+        )
+        if params is not None
+        else None
+    )
     admit_candidate = _make_admit_candidate(job_source_task_id, SourceType.NAS_SHARE)
 
     def fetch(checkpoint, should_stop, on_progress):
@@ -1083,4 +1136,10 @@ def download_nas_share_shard(self, job_id: str, job_source_task_id: str, item_di
             raise FatalConnectorError("NAS is not configured")
         yield from connector.fetch(item, workdir, checkpoint, should_stop, on_progress, admit_candidate=admit_candidate)
 
-    return _run_item_download(job_id, job_source_task_id, SourceType.NAS_SHARE, shard_id, fetch, bound_task=self)
+    result = _run_item_download(job_id, job_source_task_id, SourceType.NAS_SHARE, shard_id, fetch, bound_task=self)
+    if connector is not None and connector.last_video_stats:
+        total_sel = sum(s.get("selected_frames", 0) for s in connector.last_video_stats)
+        for vs in connector.last_video_stats:
+            vs["sam3_submissions"] = vs.get("selected_frames", 0) if total_sel else 0
+        result["video_stats"] = connector.last_video_stats
+    return result
